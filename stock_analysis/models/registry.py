@@ -63,6 +63,18 @@ class ModelRegistry:
             for name, entry in self._entries.items()
         ]
 
+    def add(self, config: StatModelConfig | RemoteModelConfig) -> None:
+        """运行时新增一个模型配置，立即生效。"""
+        with self._lock:
+            self._entries[config.name] = _Entry(
+                config=config, config_hash=compute_config_hash(config)
+            )
+
+    def remove(self, name: str) -> None:
+        """运行时移除一个模型配置，立即生效。"""
+        with self._lock:
+            self._entries.pop(name, None)
+
     def get(self, name: str) -> ModelProvider:
         """取模型实例。同一 name 只会构造一次，后续复用缓存实例。"""
         entry = self._require(name)

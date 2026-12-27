@@ -63,6 +63,43 @@ def retry_call(
     raise last_exc
 
 
+class SourceHealth:
+    """数据源健康度记忆。
+
+    连续失败达到阈值后，把该源移出降级链一段时间（冷却期），
+    避免每次请求都先撞一遍已经失效的源。冷却期过后自动恢复尝试资格。
+    """
+
+    def __init__(self, fail_threshold: int = 2, cooldown_seconds: float = 300.0):
+        self._fail_threshold = fail_threshold
+        self._cooldown_seconds = cooldown_seconds
+        self._consecutive_failures: dict[str, int] = {}
+        self._cooldown_until: dict[str, float] = {}
+
+    def record_success(self, name: str) -> None:
+        self._consecutive_failures.pop(name, None)
+        self._cooldown_until.pop(name, None)
+
+    def record_failure(self, name: str) -> None:
+        self._consecutive_failures[name] = self._consecutive_failures.get(name, 0) + 1
+        if self._consecutive_failures[name] >= self._fail_threshold:
+            self._cooldown_until[name] = time.monotonic() + self._cooldown_seconds
+            self._consecutive_failures.pop(name, None)
+
+    def is_cooling_down(self, name: str) -> bool:
+        until = self._cooldown_until.get(name)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            self._cooldown_until.pop(name, None)
+            return False
+        return True
+
+    def available(self, sources) -> list:
+        healthy = [item for item in sources if not self.is_cooling_down(item[0])]
+        return healthy or list(sources)
+
+
 class MarketDataProvider(ABC):
     """行情数据源。实现只需关心各自市场的取数细节。"""
 
@@ -143,10 +180,15 @@ def build_provider(
             raise DataError("provider=cn 需要安装 akshare：pip install akshare")
 
     if want_us:
-        if _has_module("yfinance"):
-            return UsProvider(store=store, cache_hours=cfg.cache_hours)
+        if _has_module("yfinance") or _has_module("akshare"):
+            return UsProvider(
+                store=store,
+                cache_hours=cfg.cache_hours,
+                fail_threshold=cfg.source_fail_threshold,
+                cooldown_seconds=cfg.source_cooldown_seconds,
+            )
         if cfg.provider == "us":
-            raise DataError("provider=us 需要安装 yfinance：pip install yfinance")
+            raise DataError("provider=us 需要安装 yfinance 或 akshare")
 
     if on_fallback is not None:
         on_fallback(f"{market} 的数据源依赖缺失，已退回 mock 合成数据")

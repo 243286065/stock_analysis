@@ -11,6 +11,7 @@ import pandas as pd
 
 from .config import RemoteModelConfig, Settings, SymbolConfig, load_settings
 from .data import MarketDataProvider, build_provider
+from .data.news import NewsProvider
 from .models import ModelContext, ModelProvider, ModelRegistry
 from .predict import (
     apply_adjust,
@@ -45,6 +46,7 @@ class PredictionService:
         self._store = store
         self._registry = registry
         self._providers = providers
+        self._news = NewsProvider(store)
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None, store: Store | None = None) -> "PredictionService":
@@ -174,6 +176,10 @@ class PredictionService:
             if pre_market and pre_market > 0:
                 reference = pre_market
 
+        # 仅当启用 LLM 模型时才拉新闻，统计基线不需要，避免无谓网络开销
+        if not news and self._should_fetch_news(model_name) and symbol_cfg.market is Market.CN:
+            news = tuple(self._news.headlines(symbol_cfg.symbol))
+
         prediction = self.compute_prediction(
             symbol_cfg, target_date, stage, bars, reference, pre_market, model_name, news
         )
@@ -201,6 +207,11 @@ class PredictionService:
         ]
 
     # ---------- 内部 ----------
+
+    def _should_fetch_news(self, model_name: str | None) -> bool:
+        """仅当实际使用的模型是远端 LLM 时才需要新闻，统计基线不需要。"""
+        model = self._registry.get(model_name or self._settings.active_model)
+        return isinstance(model.config, RemoteModelConfig)
 
     @staticmethod
     def _max_adjust(model: ModelProvider) -> float:

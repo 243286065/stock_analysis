@@ -182,6 +182,7 @@ class Store:
         self,
         target_date: str | None = None,
         stage: Stage | None = None,
+        symbol: str | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[Prediction]:
@@ -194,6 +195,9 @@ class Store:
         if stage:
             clauses.append("stage = ?")
             params.append(str(stage))
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY id DESC LIMIT ? OFFSET ?"

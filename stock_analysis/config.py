@@ -43,6 +43,8 @@ class RemoteModelConfig(BaseModel):
     model: str
     base_url: str = "https://api.openai.com/v1"
     api_key_env: str = "OPENAI_API_KEY"
+    # 可选：直接填 key（存本地 models.yaml，注意不要把含 key 的配置提交到公开仓库）
+    api_key: str = ""
     temperature: float = 0.2
     max_tokens: int = 800
     timeout: float = 60.0

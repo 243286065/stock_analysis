@@ -81,6 +81,10 @@ def run_backfill(service: PredictionService, market: Market) -> dict:
             f"[{market.value} 收盘回填] 新增 {result['filled']}，"
             f"已存在 {result['skipped']}，待数据 {result['pending']}"
         )
+        service.store.log_run(
+            "backfill",
+            f"{market.value} filled={result['filled']} skipped={result['skipped']} pending={result['pending']}",
+        )
         if not report["summary"]:
             print("  暂无已回填预测，准确率暂不可评估。")
             return report

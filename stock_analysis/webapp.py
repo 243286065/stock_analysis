@@ -11,7 +11,7 @@ import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -19,7 +19,15 @@ from urllib.parse import parse_qs, urlparse
 import yaml
 
 from . import auth
-from .config import PROJECT_ROOT, load_settings
+from .config import (
+    PROJECT_ROOT,
+    RemoteModelConfig,
+    StatModelConfig,
+    SymbolConfig,
+    compute_config_hash,
+    load_model_configs,
+    load_settings,
+)
 from .schemas import Market, Stage
 from .service import PredictionService
 
@@ -65,6 +73,107 @@ def activate_model(service: PredictionService, name: str) -> None:
     )
 
 
+def infer_market(symbol: str) -> Market:
+    """按代码推断市场：纯数字视为 A 股，否则视为美股。"""
+    return Market.CN if symbol.isdigit() else Market.US
+
+
+def _save_symbols(settings) -> None:
+    path = PROJECT_ROOT / "config" / "settings.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw["symbols"] = [s.model_dump(mode="json") for s in settings.symbols]
+    path.write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+
+
+def add_symbol(service: PredictionService, symbol: str, name: str = "") -> dict:
+    """添加股票到股票池并持久化到 settings.yaml。"""
+    symbol = symbol.strip().upper()
+    if not symbol:
+        raise ValueError("股票代码不能为空")
+    if any(s.symbol == symbol for s in service.settings.symbols):
+        raise ValueError(f"股票 {symbol} 已在股票池中")
+    cfg = SymbolConfig(symbol=symbol, market=infer_market(symbol), name=name.strip() or symbol)
+    service.settings.symbols.append(cfg)
+    _save_symbols(service.settings)
+    return cfg.model_dump(mode="json")
+
+
+def remove_symbol(service: PredictionService, symbol: str) -> str:
+    """从股票池移除股票并持久化。"""
+    symbol = symbol.strip().upper()
+    before = len(service.settings.symbols)
+    service.settings.symbols = [s for s in service.settings.symbols if s.symbol != symbol]
+    if len(service.settings.symbols) == before:
+        raise KeyError(f"股票池中没有 {symbol}")
+    _save_symbols(service.settings)
+    return symbol
+
+
+_MODELS_HEADER = "# 模型配置。可增删条目，切换 active_model 即可换模型。\n\n"
+
+
+def _save_models(settings, configs) -> None:
+    path = settings.resolve(settings.models_file)
+    body = yaml.safe_dump(
+        {"models": [c.model_dump(mode="json") for c in configs]},
+        allow_unicode=True,
+        sort_keys=False,
+    )
+    path.write_text(_MODELS_HEADER + body, encoding="utf-8")
+
+
+def add_model(service: PredictionService, body: dict) -> dict:
+    """新增模型配置并持久化到 models.yaml，运行时立即生效。"""
+    name = (body.get("name") or "").strip()
+    provider = (body.get("provider") or "").strip().lower()
+    if not name:
+        raise ValueError("模型名称不能为空")
+    if provider not in ("stat", "openai", "ollama", "custom"):
+        raise ValueError("provider 必须是 stat/openai/ollama/custom")
+    if service.registry.has(name):
+        raise ValueError(f"模型 {name} 已存在")
+
+    configs = load_model_configs(service.settings)
+    if provider == "stat":
+        cfg = StatModelConfig(name=name)
+    else:
+        model = (body.get("model") or "").strip()
+        if not model:
+            raise ValueError("远端模型需要填写 model")
+        kwargs = {"name": name, "provider": provider, "model": model}
+        base_url = (body.get("base_url") or "").strip()
+        if base_url:
+            kwargs["base_url"] = base_url
+        api_key = (body.get("api_key") or "").strip()
+        if api_key:
+            kwargs["api_key"] = api_key
+        cfg = RemoteModelConfig(**kwargs)
+
+    configs.append(cfg)
+    _save_models(service.settings, configs)
+    service.registry.add(cfg)
+    return {"name": name, "provider": provider, "config_hash": compute_config_hash(cfg)}
+
+
+def remove_model(service: PredictionService, name: str) -> str:
+    """从 models.yaml 移除模型。禁止删除当前激活模型和统计基线。"""
+    name = name.strip()
+    if name == service.settings.active_model:
+        raise ValueError("不能删除当前激活的模型，请先切换到其它模型")
+    if not service.registry.has(name):
+        raise KeyError(f"模型 {name} 不存在")
+    configs = load_model_configs(service.settings)
+    target = next(c for c in configs if c.name == name)
+    if target.provider == "stat":
+        raise ValueError("不能删除统计基线模型")
+    configs = [c for c in configs if c.name != name]
+    _save_models(service.settings, configs)
+    service.registry.remove(name)
+    return name
+
+
 class _Handler(BaseHTTPRequestHandler):
     service: PredictionService = None  # type: ignore[assignment]
 
@@ -72,11 +181,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_json(self, obj, status: int = 200) -> None:
         body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            pass  # 客户端已断开，静默忽略
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0))
@@ -145,12 +257,20 @@ class _Handler(BaseHTTPRequestHandler):
         for entry in s.registry.describe():
             entry["active"] = entry["name"] == s.settings.active_model
             models.append(entry)
+        preds = s.store.list_predictions(limit=1)
+        logs = s.store.list_run_logs(limit=100)
+        last_backfill = next(
+            (l["created_at"] for l in logs if l["kind"] == "backfill"), None
+        )
         return {
             "active_model": s.settings.active_model,
             "data_provider": s.settings.data.provider,
             "models": models,
             "cache": s.store.cache_stats(),
             "symbols": [m.model_dump(mode="json") for m in s.settings.symbols],
+            "symbols_count": len(s.settings.symbols),
+            "last_prediction_at": preds[0].target_date if preds else None,
+            "last_backfill_at": last_backfill,
         }
 
     def _predictions(self, limit: int = 50, offset: int = 0) -> list:
@@ -167,6 +287,37 @@ class _Handler(BaseHTTPRequestHandler):
         from .evaluate import Evaluator
 
         return Evaluator(self.service).accuracy()
+
+    def _stock_detail(self, symbol: str) -> dict:
+        """返回单只股票最近走势与预测记录。"""
+        cfg = self.service.settings.find_symbol(symbol)
+        provider = self.service.provider_for(cfg.market)
+        end = date.today()
+        start = end - timedelta(days=90)
+        try:
+            bars = provider.daily_bars(symbol, start, end).tail(30)
+            bars_json = [
+                {
+                    "date": str(row["date"]),
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"]),
+                    "volume": float(row["volume"]),
+                }
+                for _, row in bars.iterrows()
+            ]
+        except Exception:  # noqa: BLE001 - 走势拉取失败不阻断详情返回
+            bars_json = []
+
+        preds = self.service.store.list_predictions(symbol=symbol, limit=20)
+        return {
+            "symbol": symbol,
+            "market": cfg.market.value,
+            "name": cfg.name,
+            "bars": bars_json,
+            "predictions": [p.model_dump(mode="json") for p in preds],
+        }
 
     def _send_task(self, task_id: str) -> None:
         with _TASKS_LOCK:
@@ -221,6 +372,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/accuracy":
                 if self._require_auth():
                     self._send_json(self._accuracy())
+            elif path.startswith("/api/stock/"):
+                if self._require_auth():
+                    self._send_json(self._stock_detail(path[len("/api/stock/"):]))
             elif path.startswith("/api/tasks/"):
                 if self._require_auth():
                     self._send_task(path[len("/api/tasks/"):])
@@ -228,6 +382,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "not found"}, 404)
         except auth.AuthError as exc:
             self._send_json({"error": str(exc)}, 401)
+        except (ValueError, KeyError) as exc:
+            self._send_json({"error": _friendly_error(exc)}, 400)
         except Exception as exc:  # noqa: BLE001 - 统一转成 500 返回给前端
             self._send_json({"error": _friendly_error(exc)}, 500)
 
@@ -251,6 +407,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._delete_user(body)
             elif path == "/api/models/activate":
                 self._activate(body)
+            elif path == "/api/models/add":
+                self._add_model(body)
+            elif path == "/api/models/delete":
+                self._remove_model(body)
             elif path == "/api/cache/clear":
                 self._clear_cache()
             elif path == "/api/cache/purge":
@@ -259,10 +419,16 @@ class _Handler(BaseHTTPRequestHandler):
                 self._run_predict(body)
             elif path == "/api/backfill":
                 self._backfill(body)
+            elif path == "/api/symbols":
+                self._add_symbol(body)
+            elif path == "/api/symbols/delete":
+                self._remove_symbol(body)
             else:
                 self._send_json({"error": "not found"}, 404)
         except auth.AuthError as exc:
             self._send_json({"error": str(exc)}, 401)
+        except (ValueError, KeyError) as exc:
+            self._send_json({"error": _friendly_error(exc)}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"error": _friendly_error(exc)}, 500)
 
@@ -340,6 +506,24 @@ class _Handler(BaseHTTPRequestHandler):
         self.service.store.log_run("model_activate", name, user["username"])
         self._send_json({"active_model": name})
 
+    def _add_model(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        cfg = add_model(self.service, body)
+        self.service.store.log_run(
+            "model_add", f"{cfg['name']} ({cfg['provider']})", user["username"]
+        )
+        self._send_json(cfg)
+
+    def _remove_model(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        name = remove_model(self.service, body.get("name", ""))
+        self.service.store.log_run("model_remove", name, user["username"])
+        self._send_json({"removed": name})
+
     def _clear_cache(self) -> None:
         user = self._require_auth()
         if not user:
@@ -375,20 +559,36 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _do_predict(self, body: dict, username: str) -> list:
         market = Market(body["market"]) if body.get("market") else None
-        stage = Stage(body.get("stage", "overnight"))
         model = body.get("model") or None
         target = self._default_target(market)
 
-        if body.get("symbol"):
-            cfg = self.service.settings.find_symbol(body["symbol"])
-            preds = [self.service.predict(cfg, target, stage, model_name=model)]
+        stages_raw = body.get("stages") or [body.get("stage") or "overnight"]
+        stages = [Stage(s) for s in stages_raw]
+
+        symbols = body.get("symbols")
+        if not symbols:
+            symbols = [body["symbol"]] if body.get("symbol") else None
+
+        preds: list = []
+        if symbols:
+            cfgs = [self.service.settings.find_symbol(s) for s in symbols]
+            for cfg in cfgs:
+                for stage in stages:
+                    preds.append(
+                        self.service.predict(cfg, target, stage, model_name=model)
+                    )
         else:
-            preds = self.service.predict_pool(
-                target, stage, market=market, model_name=model
-            )
+            for stage in stages:
+                preds.extend(
+                    self.service.predict_pool(
+                        target, stage, market=market, model_name=model
+                    )
+                )
+
         self.service.store.log_run(
             "predict",
-            f"symbol={body.get('symbol') or 'pool'} stage={stage.value} n={len(preds)}",
+            f"symbols={len(symbols) if symbols else 'pool'} "
+            f"stages={[s.value for s in stages]} n={len(preds)}",
             username,
         )
         return [p.model_dump(mode="json") for p in preds]
@@ -402,6 +602,26 @@ class _Handler(BaseHTTPRequestHandler):
         result = Evaluator(self.service).backfill(symbol=body.get("symbol"))
         self.service.store.log_run("backfill", str(result), user["username"])
         self._send_json(result)
+
+    def _add_symbol(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        cfg = add_symbol(
+            self.service, body.get("symbol", ""), body.get("name", "")
+        )
+        self.service.store.log_run(
+            "symbol_add", f"{cfg['symbol']} ({cfg['market']})", user["username"]
+        )
+        self._send_json(cfg)
+
+    def _remove_symbol(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        symbol = remove_symbol(self.service, body.get("symbol", ""))
+        self.service.store.log_run("symbol_remove", symbol, user["username"])
+        self._send_json({"removed": symbol})
 
     def log_message(self, format, *args):  # noqa: A002 - 精简访问日志
         pass

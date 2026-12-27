@@ -76,16 +76,28 @@
 
   <!-- 观测 -->
   <div class="tab active" id="tab-watch">
+    <div class="card" style="display:flex; gap:26px; align-items:center; flex-wrap:wrap; margin-bottom:14px">
+      <div><span class="muted">当前模型</span> <strong id="st_model">-</strong></div>
+      <div><span class="muted">数据源</span> <strong id="st_source">-</strong></div>
+      <div><span class="muted">股票池</span> <strong id="st_symbols">0</strong> 只</div>
+      <div><span class="muted">最近预测</span> <strong id="st_pred">-</strong></div>
+      <div><span class="muted">最近回填</span> <strong id="st_backfill">-</strong></div>
+    </div>
+
     <div class="grid" id="kpis"></div>
 
     <div class="card">
       <h2>触发预测</h2>
       <div class="row">
-        <label>股票</label><select id="p_symbol"></select>
+        <label>股票（可多选，不选=全部）</label>
+        <select id="p_symbol" multiple size="4" style="min-width:190px"></select>
         <label>市场</label><select id="p_market"><option value="">全部</option><option value="CN">A股</option><option value="US">美股</option></select>
-        <label>阶段</label><select id="p_stage">
-          <option value="overnight">隔夜初版</option><option value="refresh">开盘前刷新</option><option value="calibrated">盘前校准</option>
-        </select>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>阶段</label>
+        <label style="font-weight:400"><input type="checkbox" class="stage_cb" value="overnight" checked> 隔夜初版</label>
+        <label style="font-weight:400"><input type="checkbox" class="stage_cb" value="refresh" checked> 开盘前刷新</label>
+        <label style="font-weight:400"><input type="checkbox" class="stage_cb" value="calibrated" checked> 盘前校准</label>
         <button class="primary" id="predict_btn" onclick="runPredict()">运行预测</button>
         <button onclick="runBackfill()">回填+评估</button>
       </div>
@@ -110,6 +122,15 @@
       <button id="pred_more" class="sm" style="display:none; margin-top:10px" onclick="loadPredictions(true)">加载更多</button>
     </div>
 
+    <div class="card" id="stock-detail-card" style="display:none">
+      <h2 id="detail_title">股票详情</h2>
+      <div id="stock_chart"></div>
+      <table>
+        <thead><tr><th>目标日</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>模型</th></tr></thead>
+        <tbody id="stock_preds"></tbody>
+      </table>
+    </div>
+
     <div class="card">
       <h2>缓存</h2>
       <div class="row" style="margin-bottom:12px">
@@ -127,9 +148,37 @@
   <div class="tab" id="tab-settings">
     <div class="card">
       <h2>模型</h2>
+      <div class="row" style="margin-bottom:12px">
+        <input id="m_name" placeholder="模型名称">
+        <select id="m_provider">
+          <option value="openai">openai</option>
+          <option value="ollama">ollama</option>
+          <option value="custom">custom</option>
+          <option value="stat">stat（统计基线）</option>
+        </select>
+        <input id="m_model" placeholder="模型标识，如 gpt-4o">
+        <input id="m_base_url" placeholder="base_url（可选）">
+        <input id="m_api_key" type="password" placeholder="API Key（可选）">
+        <button class="primary" onclick="addModel()">添加</button>
+      </div>
+      <div class="flash" id="flash_models"></div>
       <table>
-        <thead><tr><th>名称</th><th>类型</th><th>配置哈希</th><th>状态</th><th></th></tr></thead>
+        <thead><tr><th>名称</th><th>类型</th><th>配置哈希</th><th>状态</th><th>操作</th></tr></thead>
         <tbody id="models"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>股票池</h2>
+      <div class="row" style="margin-bottom:12px">
+        <input id="add_symbol" placeholder="股票代码，如 600519 或 AAPL">
+        <input id="add_name" placeholder="股票名称（可选）">
+        <button class="primary" onclick="addSymbol()">添加</button>
+      </div>
+      <div class="flash" id="flash_settings"></div>
+      <table>
+        <thead><tr><th>代码</th><th>市场</th><th>名称</th><th>操作</th></tr></thead>
+        <tbody id="symbol_list"></tbody>
       </table>
     </div>
 
@@ -179,8 +228,9 @@ async function api(path, opts={}) {
 function post(path, body) {
   return api(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 }
-function flash(msg, ok) {
-  const el = $('#flash');
+function flash(msg, ok, id = '#flash') {
+  const el = $(id);
+  if (!el) return;
   el.className = 'flash ' + (ok ? 'ok' : 'bad');
   el.textContent = msg;
 }
@@ -226,12 +276,20 @@ function renderKpis(o) {
     kpi('推理缓存', mc.total, '有效 ' + mc.active), kpi('行情缓存', bc.total, '有效 ' + bc.active),
     kpi('预测留档', o.cache.predictions, ''),
   ].join('');
+  $('#st_model').textContent = o.active_model;
+  $('#st_source').textContent = o.data_provider;
+  $('#st_symbols').textContent = o.symbols_count;
+  $('#st_pred').textContent = o.last_prediction_at || '-';
+  $('#st_backfill').textContent = (o.last_backfill_at || '-').slice(0, 19).replace('T', ' ');
 }
 function renderModels(models) {
   $('#models').innerHTML = models.map(m => `
     <tr><td class="mono">${m.name}</td><td>${m.provider}</td><td class="mono">${m.config_hash}</td>
     <td>${m.active ? '<span class="badge">使用中</span>' : '<span class="badge off">未使用</span>'}</td>
-    <td>${m.active ? '' : `<button class="sm" onclick="activateModel('${m.name}')">激活</button>`}</td></tr>`).join('');
+    <td>
+      ${m.active ? '' : `<button class="sm" onclick="activateModel('${m.name}')">激活</button>`}
+      ${m.provider === 'stat' ? '' : `<button class="sm danger" onclick="removeModel('${m.name}')">删除</button>`}
+    </td></tr>`).join('');
 }
 function renderCache(cache) {
   const rows = [['模型推理缓存', cache.model_cache.total, cache.model_cache.active],
@@ -239,8 +297,72 @@ function renderCache(cache) {
   $('#cache').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('');
 }
 function renderSymbols(symbols) {
-  $('#p_symbol').innerHTML = '<option value="">全部</option>' + symbols.map(s =>
+  $('#p_symbol').innerHTML = symbols.map(s =>
     `<option value="${s.symbol}">${s.symbol}（${s.name || s.market}）</option>`).join('');
+  $('#symbol_list').innerHTML = symbols.map(s =>
+    `<tr><td class="mono">${s.symbol}</td><td>${s.market}</td><td>${s.name || '-'}</td>
+     <td>
+       <button class="sm" onclick="viewStock('${s.symbol}')">查看</button>
+       <button class="sm danger" onclick="removeSymbol('${s.symbol}')">移除</button>
+     </td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">暂无股票</td></tr>';
+}
+
+async function addSymbol() {
+  const symbol = $('#add_symbol').value.trim();
+  const name = $('#add_name').value.trim();
+  if (!symbol) { flash('请输入股票代码', false, '#flash_settings'); return; }
+  try {
+    const cfg = await post('/api/symbols', { symbol, name });
+    $('#add_symbol').value = ''; $('#add_name').value = '';
+    await loadOverview();
+    flash('已添加 ' + cfg.symbol + '（' + cfg.market + '）', true, '#flash_settings');
+  } catch(e) { flash(e.message, false, '#flash_settings'); }
+}
+
+async function removeSymbol(symbol) {
+  if (!confirm('确定从股票池移除 ' + symbol + '？')) return;
+  try {
+    await post('/api/symbols/delete', { symbol });
+    flash('已移除 ' + symbol, true, '#flash_settings');
+    await loadOverview();
+  } catch(e) { flash(e.message, false, '#flash_settings'); }
+}
+
+function renderChart(bars) {
+  if (!bars.length) return '<div class="muted">暂无走势数据</div>';
+  const w = 640, h = 200, padL = 10, padR = 10, padT = 22, padB = 20;
+  const closes = bars.map(b => b.close);
+  const min = Math.min(...closes), max = Math.max(...closes);
+  const range = max - min || 1;
+  const n = bars.length;
+  const x = (i) => padL + (n === 1 ? 0 : i * (w - padL - padR) / (n - 1));
+  const y = (c) => padT + (max - c) / range * (h - padT - padB);
+  const path = closes.map((c, i) => (i === 0 ? 'M' : 'L') + x(i).toFixed(1) + ',' + y(c).toFixed(1)).join(' ');
+  const last = bars[n - 1];
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="max-width:100%; height:auto; border:1px solid #e5e7eb; border-radius:6px">
+    <path d="${path}" fill="none" stroke="#0f9d58" stroke-width="2"/>
+    <circle cx="${x(n - 1).toFixed(1)}" cy="${y(last.close).toFixed(1)}" r="3" fill="#0f9d58"/>
+    <text x="6" y="14" fill="#6b7280" style="font-size:11px">最近 ${n} 日收盘价（最新 ${fmt(last.close)}，${last.date}）</text>
+  </svg>`;
+}
+
+async function viewStock(symbol) {
+  switchTab('watch');
+  $('#stock-detail-card').style.display = 'block';
+  $('#detail_title').textContent = '股票详情 · ' + symbol;
+  $('#stock_chart').innerHTML = '<div class="muted">加载中…</div>';
+  try {
+    const d = await api('/api/stock/' + symbol);
+    $('#detail_title').textContent = '股票详情 · ' + d.symbol + (d.name ? '（' + d.name + '）' : '') + ' · ' + d.market;
+    $('#stock_chart').innerHTML = renderChart(d.bars);
+    $('#stock_preds').innerHTML = d.predictions.map(p => `
+      <tr><td>${p.target_date}</td><td>${p.stage}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
+      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${p.model.name}</td></tr>`
+    ).join('') || '<tr><td colspan="7" class="muted">暂无预测记录</td></tr>';
+  } catch(e) {
+    $('#stock_chart').innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+  }
 }
 
 async function loadPredictions(append = false) {
@@ -303,8 +425,30 @@ async function loadRunLogs(append = false) {
 }
 
 async function activateModel(name) {
-  try { await post('/api/models/activate', {name}); flash('已切换到模型 ' + name, true); await refreshAll(); }
-  catch(e) { flash(e.message, false); }
+  try { await post('/api/models/activate', {name}); flash('已切换到模型 ' + name, true, '#flash_models'); await loadOverview(); }
+  catch(e) { flash(e.message, false, '#flash_models'); }
+}
+async function addModel() {
+  const name = $('#m_name').value.trim();
+  const provider = $('#m_provider').value;
+  const model = $('#m_model').value.trim();
+  const base_url = $('#m_base_url').value.trim();
+  const api_key = $('#m_api_key').value.trim();
+  if (!name) { flash('请输入模型名称', false, '#flash_models'); return; }
+  try {
+    await post('/api/models/add', { name, provider, model, base_url, api_key });
+    $('#m_name').value = ''; $('#m_model').value = ''; $('#m_base_url').value = ''; $('#m_api_key').value = '';
+    flash('已添加模型 ' + name, true, '#flash_models');
+    await loadOverview();
+  } catch(e) { flash(e.message, false, '#flash_models'); }
+}
+async function removeModel(name) {
+  if (!confirm('确定删除模型 ' + name + '？')) return;
+  try {
+    await post('/api/models/delete', { name });
+    flash('已删除 ' + name, true, '#flash_models');
+    await loadOverview();
+  } catch(e) { flash(e.message, false, '#flash_models'); }
 }
 async function clearCache() {
   if (!confirm('确定清空模型推理缓存？')) return;
@@ -321,7 +465,10 @@ async function runBackfill() {
 }
 async function runPredict() {
   const btn = $('#predict_btn'); btn.disabled = true; btn.textContent = '预测中…';
-  const body = { symbol: $('#p_symbol').value || undefined, market: $('#p_market').value || undefined, stage: $('#p_stage').value };
+  const symbols = Array.from($('#p_symbol').selectedOptions).map(o => o.value);
+  const stages = Array.from(document.querySelectorAll('.stage_cb:checked')).map(c => c.value);
+  if (!stages.length) { flash('请至少选择一个阶段', false); btn.disabled = false; btn.textContent = '运行预测'; return; }
+  const body = { symbols: symbols.length ? symbols : undefined, stages, market: $('#p_market').value || undefined };
   try {
     const { task_id } = await post('/api/predict', body);
     let task = { status: 'running' };

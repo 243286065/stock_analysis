@@ -92,9 +92,9 @@ def test_cn_provider_raises_when_all_sources_fail(monkeypatch):
 
 
 def _make_health(fail_threshold=2, cooldown_seconds=60.0):
-    from stock_analysis.data.cn import _SourceHealth
+    from stock_analysis.data.base import SourceHealth
 
-    return _SourceHealth(fail_threshold=fail_threshold, cooldown_seconds=cooldown_seconds)
+    return SourceHealth(fail_threshold=fail_threshold, cooldown_seconds=cooldown_seconds)
 
 
 def test_health_enters_cooldown_after_threshold():
@@ -135,5 +135,39 @@ def test_health_cooldown_expires():
     health = _make_health(fail_threshold=1, cooldown_seconds=0.05)
     health.record_failure("tx")
     assert health.is_cooling_down("tx")
-    time.sleep(0.06)
+    time.sleep(0.2)
     assert not health.is_cooling_down("tx")
+
+
+def test_us_provider_falls_back_to_next_source(monkeypatch):
+    from stock_analysis.data import us as us_mod
+
+    monkeypatch.setattr(
+        us_mod,
+        "_SOURCES",
+        [
+            ("yf", _fail, 1),
+            ("sina", _make_bars, 1),
+        ],
+    )
+    provider = us_mod.UsProvider(store=None)
+    df = provider.daily_bars("AAPL", date(2026, 12, 1), date(2026, 12, 25))
+    assert len(df) == 1
+    assert df["close"].iloc[0] == 1.5
+
+
+def test_us_provider_raises_when_all_sources_fail(monkeypatch):
+    from stock_analysis.data import us as us_mod
+    from stock_analysis.data.base import DataError
+
+    monkeypatch.setattr(
+        us_mod,
+        "_SOURCES",
+        [
+            ("yf", _fail, 1),
+            ("sina", _fail, 1),
+        ],
+    )
+    provider = us_mod.UsProvider(store=None)
+    with pytest.raises(DataError):
+        provider.daily_bars("AAPL", date(2026, 12, 1), date(2026, 12, 25))

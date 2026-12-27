@@ -123,37 +123,33 @@ class LLMProvider(ModelProvider):
         system = _SYSTEM_PROMPT.format(
             low=-self.config.max_adjust, high=self.config.max_adjust
         )
-        recent = ctx.bars.tail(5)
-        bar_lines = "\n".join(
-            f"  {row.date.isoformat()}  开 {row.open:.2f}  高 {row.high:.2f} "
-            f"低 {row.low:.2f}  收 {row.close:.2f}"
-            for row in recent.itertuples()
+        # 不逐根喂 K 线：统计模型已算好波动率/概率/高低点，这里只给聚合后的关键数，
+        # 避免让 LLM 重复读原始行情，节省输入 token。
+        closes = ctx.bars["close"].to_numpy()
+        last = float(closes[-1])
+        prev = float(closes[-5]) if len(closes) >= 5 else float(closes[0])
+        ret5 = (last / prev - 1.0) if prev else 0.0
+
+        news_lines = "；".join(str(item)[:40] for item in ctx.news[:3]) or "无"
+
+        user = (
+            f"标的：{ctx.symbol}（{ctx.market}）目标日 {ctx.target_date.isoformat()}（{ctx.stage}）\n"
+            f"统计基线：最高 {ctx.stat_high_point:.2f}，最低 {ctx.stat_low_point:.2f}，"
+            f"上涨概率 {ctx.stat_up_probability:.2%}，波动率 {ctx.volatility:.2%}\n"
+            f"参考价 {ctx.reference_price:.2f}，盘前/竞价 {ctx.pre_market_price if ctx.pre_market_price else '无'}，"
+            f"近5日涨跌 {ret5:+.2%}\n"
+            f"消息面：{news_lines}\n"
+            "请仅输出 JSON 对象，字段：up_probability、high_adjust、low_adjust、reason。"
         )
-        news_lines = "\n".join(f"  - {item}" for item in ctx.news) or "  - 无"
-
-        user = f"""标的：{ctx.symbol}（{ctx.market}）
-目标交易日：{ctx.target_date.isoformat()}（阶段：{ctx.stage}）
-数据截止：{ctx.as_of.isoformat()}
-
-统计模型输出（请在此基础上小幅修正，不要推翻）：
-  最高价点估计：{ctx.stat_high_point:.2f}
-  最低价点估计：{ctx.stat_low_point:.2f}
-  上涨概率基线：{ctx.stat_up_probability:.2%}
-  日波动率：{ctx.volatility:.2%}
-  参考价：{ctx.reference_price:.2f}
-  盘前/竞价最新价：{ctx.pre_market_price if ctx.pre_market_price else '未获取到'}
-
-最近 5 根日 K 线：
-{bar_lines}
-
-消息面：
-{news_lines}"""
         return [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
 
     def _resolve_api_key(self) -> str | None:
+        # 优先用配置里直接填的 key，其次用环境变量
+        if self.config.api_key:
+            return self.config.api_key
         env_name = self.config.api_key_env
         if not env_name:
             return None

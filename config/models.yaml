@@ -1,41 +1,51 @@
-# 模型配置。可以随意增删条目，每条配置会计算一个 config_hash 用于实例缓存
-# 和推理结果缓存。切换 active_model 即可换模型，无需改代码。
+# 模型配置。可增删条目，切换 active_model 即可换模型。
 
 models:
-  # 统计基线模型。纯确定性计算，可回测，作为其它模型的参照物。
-  - provider: stat
-    name: stat-baseline
-    momentum_window: 5
-    vol_window: 20
-    weight_momentum: 0.35
-    weight_gap: 0.10
-
-  # LLM 模型。LLM 只负责方向判断和对统计区间的有限修正，
-  # 具体价格区间仍由统计模型计算，保证结果可验证。
-  - provider: openai
-    name: llm-gpt-4o
-    model: gpt-4o
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-    temperature: 0.2
-    max_tokens: 800
-    timeout: 60
-    cache_ttl_hours: 12
-    # LLM 对统计高点的最大相对修正幅度，防止编造离谱价格
-    max_adjust: 0.03
-    min_probability: 0.05
-    max_probability: 0.95
-    prompt_version: v1
-
-  # 本地模型示例，换 base_url 即可接入其它 OpenAI 兼容服务
-  - provider: ollama
-    name: llm-local
-    model: qwen2.5:14b
-    base_url: http://localhost:11434/v1
-    api_key_env: OLLAMA_API_KEY
-    temperature: 0.1
-    max_tokens: 800
-    timeout: 120
-    cache_ttl_hours: 24
-    max_adjust: 0.03
-    prompt_version: v1
+- provider: stat
+  name: stat-baseline
+  momentum_window: 5
+  vol_window: 20
+  weight_momentum: 0.35
+  weight_gap: 0.1
+- provider: openai
+  name: llm-gpt-4o
+  model: gpt-4o
+  base_url: https://api.openai.com/v1
+  api_key_env: OPENAI_API_KEY
+  api_key: ''
+  temperature: 0.2
+  max_tokens: 400
+  timeout: 60.0
+  cache_ttl_hours: 12
+  max_adjust: 0.03
+  min_probability: 0.05
+  max_probability: 0.95
+  prompt_version: v2
+- provider: ollama
+  name: llm-local
+  model: qwen2.5:14b
+  base_url: http://localhost:11434/v1
+  api_key_env: OLLAMA_API_KEY
+  api_key: ''
+  temperature: 0.1
+  max_tokens: 400
+  timeout: 120.0
+  cache_ttl_hours: 24
+  max_adjust: 0.03
+  min_probability: 0.05
+  max_probability: 0.95
+  prompt_version: v2
+- provider: openai
+  name: deepseek
+  model: xxx
+  base_url: sss
+  api_key_env: OPENAI_API_KEY
+  api_key: ''
+  temperature: 0.2
+  max_tokens: 800
+  timeout: 60.0
+  cache_ttl_hours: 12
+  max_adjust: 0.03
+  min_probability: 0.05
+  max_probability: 0.95
+  prompt_version: v1

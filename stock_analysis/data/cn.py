@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..schemas import Market
 from ..store import Store
-from .base import DataError, MarketDataProvider, pick_column, retry_call
+from .base import DataError, MarketDataProvider, SourceHealth, pick_column, retry_call
 from .calendar import TradeDateCalendar, WeekdayCalendar
 
 _ALIASES = {
@@ -98,51 +98,6 @@ _SOURCE_FAIL_THRESHOLD = 2
 _SOURCE_COOLDOWN_SECONDS = 300.0
 
 
-class _SourceHealth:
-    """数据源健康度记忆。
-
-    连续失败达到阈值后，把该源移出降级链一段时间（冷却期），
-    避免每次请求都先撞一遍已经失效的源。冷却期过后自动恢复尝试资格。
-    """
-
-    def __init__(
-        self,
-        fail_threshold: int = _SOURCE_FAIL_THRESHOLD,
-        cooldown_seconds: float = _SOURCE_COOLDOWN_SECONDS,
-    ):
-        self._fail_threshold = fail_threshold
-        self._cooldown_seconds = cooldown_seconds
-        self._consecutive_failures: dict[str, int] = {}
-        self._cooldown_until: dict[str, float] = {}
-
-    def record_success(self, name: str) -> None:
-        self._consecutive_failures.pop(name, None)
-        self._cooldown_until.pop(name, None)
-
-    def record_failure(self, name: str) -> None:
-        self._consecutive_failures[name] = self._consecutive_failures.get(name, 0) + 1
-        if self._consecutive_failures[name] >= self._fail_threshold:
-            self._cooldown_until[name] = time.monotonic() + self._cooldown_seconds
-            self._consecutive_failures.pop(name, None)
-
-    def is_cooling_down(self, name: str) -> bool:
-        until = self._cooldown_until.get(name)
-        if until is None:
-            return False
-        if time.monotonic() >= until:
-            self._cooldown_until.pop(name, None)
-            return False
-        return True
-
-    def available(self, sources) -> list:
-        """返回当前可尝试的源。
-
-        若全部源都处于冷却，则忽略冷却兜底返回全部，避免完全拿不到数据。
-        """
-        healthy = [item for item in sources if not self.is_cooling_down(item[0])]
-        return healthy or list(sources)
-
-
 class CnProvider(MarketDataProvider):
     def __init__(
         self,
@@ -155,7 +110,7 @@ class CnProvider(MarketDataProvider):
         self._store = store
         self._cache_hours = cache_hours
         self._calendar: WeekdayCalendar | None = None
-        self._health = _SourceHealth(
+        self._health = SourceHealth(
             fail_threshold=fail_threshold,
             cooldown_seconds=cooldown_seconds,
         )
