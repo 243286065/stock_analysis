@@ -148,18 +148,29 @@
   <div class="tab" id="tab-settings">
     <div class="card">
       <h2>模型</h2>
-      <div class="row" style="margin-bottom:12px">
-        <input id="m_name" placeholder="模型名称">
-        <select id="m_provider">
-          <option value="openai">openai</option>
-          <option value="ollama">ollama</option>
-          <option value="custom">custom</option>
-          <option value="stat">stat（统计基线）</option>
+      <div class="row" style="margin-bottom:10px">
+        <label>名称</label>
+        <input id="m_name" placeholder="如 deepseek">
+        <label>类型</label>
+        <select id="m_provider" onchange="onProviderChange()">
+          <option value="custom">自定义（OpenAI 兼容）</option>
+          <option value="openai">OpenAI</option>
+          <option value="ollama">Ollama（本地）</option>
+          <option value="stat">统计基线</option>
         </select>
-        <input id="m_model" placeholder="模型标识，如 gpt-4o">
-        <input id="m_base_url" placeholder="base_url（可选）">
-        <input id="m_api_key" type="password" placeholder="API Key（可选）">
-        <button class="primary" onclick="addModel()">添加</button>
+      </div>
+      <div class="row" style="margin-bottom:10px" id="m_remote_row">
+        <label>模型标识</label>
+        <input id="m_model" placeholder="如 deepseek-chat / gpt-4o">
+        <label>API 地址</label>
+        <input id="m_base_url" placeholder="如 https://api.deepseek.com">
+      </div>
+      <div class="row" style="margin-bottom:10px" id="m_key_row">
+        <label>API Key</label>
+        <input id="m_api_key" type="password" placeholder="DeepSeek/OpenAI 必填；Ollama 可留空" style="min-width:280px">
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <button class="primary" onclick="addModel()">添加模型</button>
       </div>
       <div class="flash" id="flash_models"></div>
       <table>
@@ -427,6 +438,11 @@ async function loadRunLogs(append = false) {
 async function activateModel(name) {
   try { await post('/api/models/activate', {name}); flash('已切换到模型 ' + name, true, '#flash_models'); await loadOverview(); }
   catch(e) { flash(e.message, false, '#flash_models'); }
+}
+function onProviderChange() {
+  const isStat = $('#m_provider').value === 'stat';
+  $('#m_remote_row').style.display = isStat ? 'none' : 'flex';
+  $('#m_key_row').style.display = isStat ? 'none' : 'flex';
 }
 async function addModel() {
   const name = $('#m_name').value.trim();

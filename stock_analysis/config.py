@@ -43,8 +43,8 @@ class RemoteModelConfig(BaseModel):
     model: str
     base_url: str = "https://api.openai.com/v1"
     api_key_env: str = "OPENAI_API_KEY"
-    # 可选：直接填 key（存本地 models.yaml，注意不要把含 key 的配置提交到公开仓库）
-    api_key: str = ""
+    # API key 存 config/secrets.yaml（已 gitignore），不落 models.yaml、不参与哈希
+    api_key: str = Field(default="", exclude=True)
     temperature: float = 0.2
     max_tokens: int = 800
     timeout: float = 60.0
@@ -172,9 +172,52 @@ def load_settings(path: str | Path | None = None) -> Settings:
     return Settings.model_validate(raw)
 
 
+SECRETS_PATH = PROJECT_ROOT / "config" / "secrets.yaml"
+
+
+def load_secrets() -> dict[str, str]:
+    """读取 API keys（按模型名映射）。文件不存在返回空字典。"""
+    if not SECRETS_PATH.exists():
+        return {}
+    raw = yaml.safe_load(SECRETS_PATH.read_text(encoding="utf-8")) or {}
+    return raw.get("api_keys") or {}
+
+
+def save_secret(name: str, api_key: str) -> None:
+    """写入或更新某个模型的 API key。"""
+    secrets = load_secrets()
+    secrets[name] = api_key
+    _write_secrets(secrets)
+
+
+def delete_secret(name: str) -> None:
+    """删除某个模型的 API key。"""
+    secrets = load_secrets()
+    if name not in secrets:
+        return
+    secrets.pop(name)
+    if secrets:
+        _write_secrets(secrets)
+    elif SECRETS_PATH.exists():
+        SECRETS_PATH.unlink()
+
+
+def _write_secrets(secrets: dict[str, str]) -> None:
+    SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SECRETS_PATH.write_text(
+        yaml.safe_dump({"api_keys": secrets}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
 def load_model_configs(settings: Settings) -> list[StatModelConfig | RemoteModelConfig]:
     raw = yaml.safe_load(
         settings.resolve(settings.models_file).read_text(encoding="utf-8")
     ) or {}
     entries = raw.get("models") or []
-    return [parse_model_config(item) for item in entries]
+    configs = [parse_model_config(item) for item in entries]
+    secrets = load_secrets()
+    for cfg in configs:
+        if isinstance(cfg, RemoteModelConfig) and cfg.name in secrets:
+            cfg.api_key = secrets[cfg.name]
+    return configs

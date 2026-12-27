@@ -12,7 +12,6 @@ models:
   model: gpt-4o
   base_url: https://api.openai.com/v1
   api_key_env: OPENAI_API_KEY
-  api_key: ''
   temperature: 0.2
   max_tokens: 400
   timeout: 60.0
@@ -26,7 +25,6 @@ models:
   model: qwen2.5:14b
   base_url: http://localhost:11434/v1
   api_key_env: OLLAMA_API_KEY
-  api_key: ''
   temperature: 0.1
   max_tokens: 400
   timeout: 120.0
@@ -40,7 +38,6 @@ models:
   model: xxx
   base_url: sss
   api_key_env: OPENAI_API_KEY
-  api_key: ''
   temperature: 0.2
   max_tokens: 800
   timeout: 60.0

@@ -25,8 +25,10 @@ from .config import (
     StatModelConfig,
     SymbolConfig,
     compute_config_hash,
+    delete_secret,
     load_model_configs,
     load_settings,
+    save_secret,
 )
 from .schemas import Market, Stage
 from .service import PredictionService
@@ -146,10 +148,11 @@ def add_model(service: PredictionService, body: dict) -> dict:
         base_url = (body.get("base_url") or "").strip()
         if base_url:
             kwargs["base_url"] = base_url
+        cfg = RemoteModelConfig(**kwargs)
         api_key = (body.get("api_key") or "").strip()
         if api_key:
-            kwargs["api_key"] = api_key
-        cfg = RemoteModelConfig(**kwargs)
+            save_secret(name, api_key)
+            cfg.api_key = api_key
 
     configs.append(cfg)
     _save_models(service.settings, configs)
@@ -171,6 +174,7 @@ def remove_model(service: PredictionService, name: str) -> str:
     configs = [c for c in configs if c.name != name]
     _save_models(service.settings, configs)
     service.registry.remove(name)
+    delete_secret(name)
     return name
 
 
