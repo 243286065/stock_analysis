@@ -1,0 +1,62 @@
+# 全局配置。模型相关的配置在 config/models.yaml。
+# 所有相对路径都相对于项目根目录。
+
+database:
+  path: data/stock_analysis.db
+
+models_file: config/models.yaml
+
+# 当前启用的模型，取值必须是 models.yaml 中某个模型的 name
+active_model: stat-baseline
+
+# 股票池
+symbols:
+  - symbol: "600519"
+    market: CN
+    name: 贵州茅台
+  - symbol: "000001"
+    market: CN
+    name: 平安银行
+  - symbol: "AAPL"
+    market: US
+    name: 苹果
+
+data:
+  # auto: 按股票所属市场自动选择数据源；mock 用于离线跑通流程
+  provider: auto
+  history_days: 120
+  cache_hours: 12
+  # 数据源健康度：连续失败几次进入冷却，冷却时长（秒）内不再尝试该源
+  source_fail_threshold: 2
+  source_cooldown_seconds: 300
+
+prediction:
+  # 区间目标覆盖率，0.80 表示希望实际高低点有 80% 概率落在预测区间内
+  coverage: 0.80
+  # 在点估计外扩的区间边界比例
+  band_width: 0.012
+  # 单只股票的最大推荐仓位
+  max_position: 0.50
+  # 是否应用 A 股涨跌停约束
+  limit_aware: true
+
+backtest:
+  start: "2025-01-01"
+  end: "2025-12-31"
+  benchmark:
+    CN: "000300"
+    US: "SPY"
+
+schedule:
+  markets:
+    - CN
+    - US
+
+report:
+  formats:
+    - terminal
+    - json
+  output_dir: data/reports
+  # console 为骨架实现，feishu / email 需后续接入
+  notifiers:
+    - console
