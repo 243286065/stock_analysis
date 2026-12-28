@@ -137,6 +137,7 @@ class Evaluator:
             "symbol": pred.symbol,
             "market": str(pred.market),
             "target_date": pred.target_date.isoformat(),
+            "stage": str(pred.stage),
             "predicted_high": pred.range.high.point,
             "predicted_low": pred.range.low.point,
             "actual_high": actual["high"],

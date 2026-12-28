@@ -51,12 +51,23 @@
   select, input { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; background: var(--card); }
   .muted { color: var(--muted); font-size: 12px; }
   .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .link { color: var(--brand); cursor: pointer; }
+  .link:hover { text-decoration: underline; }
   .up { color: var(--brand); font-weight: 600; }
   .down { color: var(--danger); font-weight: 600; }
   .flash { padding: 10px 14px; border-radius: 6px; margin-top: 10px; font-size: 13px; display: none; }
   .flash.ok { background: var(--brand-soft); color: var(--brand); display: block; }
   .flash.bad { background: #fef2f2; color: var(--danger); display: block; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .chart-wrap { position: relative; }
+  .chart-tip { position: absolute; pointer-events: none; background: rgba(17,24,39,0.92); color: #fff;
+    font-size: 12px; line-height: 1.65; padding: 8px 10px; border-radius: 6px; white-space: nowrap; z-index: 5; }
+  .chart-tip b { font-weight: 600; }
+  /* 宽表在窄屏横向滚动，避免挤压变形 */
+  .table-scroll { overflow-x: auto; }
+  .table-scroll table { min-width: 780px; }
+  /* 复盘 KPI 在宽屏一行显示更多，小屏自动折行 */
+  #r_kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -72,6 +83,7 @@
 <div class="wrap">
   <nav>
     <button class="active" data-tab="watch" onclick="switchTab('watch')">观测</button>
+    <button data-tab="review" onclick="switchTab('review')">复盘</button>
     <button data-tab="settings" onclick="switchTab('settings')">设置</button>
   </nav>
 
@@ -91,8 +103,8 @@
     <div class="card">
       <h2>触发预测</h2>
       <div class="row">
-        <label>股票（可多选，不选=全部）</label>
-        <select id="p_symbol" multiple size="4" style="min-width:190px"></select>
+        <label>股票</label>
+        <select id="p_symbol" style="min-width:190px"></select>
         <label>市场</label><select id="p_market"><option value="">全部</option><option value="CN">A股</option><option value="US">美股</option></select>
       </div>
       <div class="row" style="margin-top:8px">
@@ -124,15 +136,6 @@
       <button id="pred_more" class="sm" style="display:none; margin-top:10px" onclick="loadPredictions(true)">加载更多</button>
     </div>
 
-    <div class="card" id="stock-detail-card" style="display:none">
-      <h2 id="detail_title">股票详情</h2>
-      <div id="stock_chart"></div>
-      <table>
-        <thead><tr><th>目标日</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>模型</th></tr></thead>
-        <tbody id="stock_preds"></tbody>
-      </table>
-    </div>
-
     <div class="card">
       <h2>缓存</h2>
       <div class="row" style="margin-bottom:12px">
@@ -143,6 +146,38 @@
         <thead><tr><th>类型</th><th>总量</th><th>有效</th></tr></thead>
         <tbody id="cache"></tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- 复盘 -->
+  <div class="tab" id="tab-review">
+    <div class="card">
+      <div class="row" style="justify-content:space-between; margin-bottom:14px">
+        <h2 id="r_title" style="margin:0">复盘</h2>
+        <div class="row">
+          <label>切换股票</label>
+          <select id="r_symbol" onchange="loadReview()" style="min-width:200px"></select>
+          <button class="sm" onclick="backfillCurrent()">回填实际值</button>
+        </div>
+      </div>
+      <div id="r_chart"></div>
+    </div>
+
+    <div class="card">
+      <h2>复盘汇总</h2>
+      <div class="grid" id="r_kpis"></div>
+    </div>
+
+    <div class="card">
+      <h2>逐期复盘</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>目标日</th><th>阶段</th><th>预测高</th><th>实际高</th><th>高误差</th><th>高命中</th>
+            <th>预测低</th><th>实际低</th><th>低误差</th><th>低命中</th><th>方向</th></tr></thead>
+          <tbody id="r_rows"></tbody>
+        </table>
+      </div>
+      <div class="muted" style="margin-top:8px">若为空，说明该股票还没有已回填的实际值，点右上角「回填实际值」即可。</div>
     </div>
   </div>
 
@@ -241,6 +276,7 @@ const $ = (s) => document.querySelector(s);
 let me = null;
 let predOffset = 0, logOffset = 0;
 const symbolNames = {};
+let currentStock = null;
 const stageNames = { overnight: '隔夜初版', refresh: '开盘前刷新', calibrated: '盘前校准' };
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -254,6 +290,11 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function fmt(v, d=2) { return (v == null) ? '-' : Number(v).toFixed(d); }
 function pct(v) { return (v == null) ? '-' : (Number(v)*100).toFixed(1) + '%'; }
+function pctSigned(v) {
+  if (v == null) return '-';
+  const n = Number(v);
+  return (n >= 0 ? '+' : '') + (n * 100).toFixed(2) + '%';
+}
 
 async function api(path, opts={}) {
   const headers = { 'Authorization': 'Bearer ' + TOKEN, ...(opts.headers||{}) };
@@ -337,8 +378,16 @@ function renderCache(cache) {
 }
 function renderSymbols(symbols) {
   symbols.forEach(s => { symbolNames[s.symbol] = s.name || ''; });
-  $('#p_symbol').innerHTML = symbols.map(s =>
+  const opts = symbols.map(s =>
     `<option value="${esc(s.symbol)}">${esc(s.symbol)}（${esc(s.name || s.market)}）</option>`).join('');
+
+  const prevPick = $('#p_symbol').value;
+  $('#p_symbol').innerHTML = '<option value="">全部股票</option>' + opts;
+  if (prevPick) $('#p_symbol').value = prevPick;
+
+  const prevReview = $('#r_symbol').value || currentStock;
+  $('#r_symbol').innerHTML = opts;
+  if (prevReview) $('#r_symbol').value = prevReview;
   $('#symbol_list').innerHTML = symbols.map(s =>
     `<tr><td class="mono">${esc(s.symbol)}</td><td>${esc(s.market)}</td><td>${esc(s.name || '-')}</td>
      <td>
@@ -369,40 +418,262 @@ async function removeSymbol(symbol) {
   } catch(e) { flash(e.message, false, '#flash_settings'); }
 }
 
-function renderChart(bars) {
-  if (!bars.length) return '<div class="muted">暂无走势数据</div>';
-  const w = 640, h = 200, padL = 10, padR = 10, padT = 22, padB = 20;
-  const closes = bars.map(b => b.close);
-  const min = Math.min(...closes), max = Math.max(...closes);
+const CHART = { w: 720, h: 260, padL: 12, padR: 12, padT: 26, padB: 26 };
+const STAGE_RANK = { overnight: 1, refresh: 2, calibrated: 3 };
+
+// 把历史 K 线、预测区间、实际值整理成绘图模型
+function chartModel(bars, predictions, details) {
+  const byDate = {};
+  bars.forEach(b => { byDate[b.date] = b; });
+
+  const predMap = {};
+  (predictions || []).forEach(p => {
+    const d = p.target_date;
+    const rank = STAGE_RANK[p.stage] || 0;
+    if (!predMap[d] || rank > (STAGE_RANK[predMap[d].stage] || 0)) {
+      predMap[d] = {
+        high: p.range.high.point,
+        low: p.range.low.point,
+        stage: p.stage,
+        band: [p.range.high.low, p.range.high.high],
+      };
+    }
+  });
+
+  const actualMap = {};
+  (details || []).forEach(x => { actualMap[x.target_date] = x; });
+
+  const allDates = Array.from(new Set([...bars.map(b => b.date), ...Object.keys(predMap)])).sort();
+  const idxOf = {};
+  allDates.forEach((d, i) => { idxOf[d] = i; });
+
+  const values = bars.map(b => b.close);
+  Object.values(predMap).forEach(p => { values.push(p.high, p.low); });
+  const min = Math.min(...values), max = Math.max(...values);
   const range = max - min || 1;
-  const n = bars.length;
-  const x = (i) => padL + (n === 1 ? 0 : i * (w - padL - padR) / (n - 1));
-  const y = (c) => padT + (max - c) / range * (h - padT - padB);
-  const path = closes.map((c, i) => (i === 0 ? 'M' : 'L') + x(i).toFixed(1) + ',' + y(c).toFixed(1)).join(' ');
-  const last = bars[n - 1];
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="max-width:100%; height:auto; border:1px solid #e5e7eb; border-radius:6px">
-    <path d="${path}" fill="none" stroke="#0f9d58" stroke-width="2"/>
-    <circle cx="${x(n - 1).toFixed(1)}" cy="${y(last.close).toFixed(1)}" r="3" fill="#0f9d58"/>
-    <text x="6" y="14" fill="#6b7280" style="font-size:11px">最近 ${n} 日收盘价（最新 ${fmt(last.close)}，${last.date}）</text>
-  </svg>`;
+  const n = allDates.length;
+
+  const x = i => CHART.padL + (n === 1 ? 0 : i * (CHART.w - CHART.padL - CHART.padR) / (n - 1));
+  const y = v => CHART.padT + (max - v) / range * (CHART.h - CHART.padT - CHART.padB);
+
+  return { allDates, idxOf, predMap, actualMap, byDate, x, y, n, min, max };
+}
+
+function renderChart(bars, predictions, details) {
+  if (!bars || !bars.length) return '<div class="muted">暂无走势数据</div>';
+  const M = chartModel(bars, predictions, details);
+
+  // 收盘价折线（只画历史部分）
+  const pts = bars.map(b => [M.x(M.idxOf[b.date]), M.y(b.close)]);
+  const path = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+
+  const lastBar = bars[bars.length - 1];
+  const sepX = M.x(M.idxOf[lastBar.date]);
+
+  // 预测点按时间排序，用于连成高低两条折线
+  const predPts = Object.keys(M.predMap)
+    .map(d => ({ i: M.idxOf[d], d, p: M.predMap[d] }))
+    .sort((a, b) => a.i - b.i);
+
+  const hiPath = predPts
+    .map((x, k) => (k ? 'L' : 'M') + M.x(x.i).toFixed(1) + ',' + M.y(x.p.high).toFixed(1)).join(' ');
+  const loPath = predPts
+    .map((x, k) => (k ? 'L' : 'M') + M.x(x.i).toFixed(1) + ',' + M.y(x.p.low).toFixed(1)).join(' ');
+  const predLines = predPts.length > 1
+    ? `<path d="${hiPath}" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="5 3"/>
+       <path d="${loPath}" fill="none" stroke="#3b82f6" stroke-width="1.6" stroke-dasharray="5 3"/>`
+    : '';
+
+  // 每个预测日的区间竖线 + 状态端点（绿=命中 红=未中 灰=待验证）
+  const marks = predPts.map(({ i, d, p }) => {
+    const cx = M.x(i);
+    const yh = M.y(p.high), yl = M.y(p.low);
+    const act = M.actualMap[d];
+    const dotColor = act ? (act.high_hit && act.low_hit ? '#0f9d58' : '#dc2626') : '#9ca3af';
+    return `<line x1="${cx.toFixed(1)}" y1="${yh.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yl.toFixed(1)}"
+        stroke="#dbe2ea" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="${cx.toFixed(1)}" cy="${yh.toFixed(1)}" r="2.8" fill="${dotColor}"/>
+      <circle cx="${cx.toFixed(1)}" cy="${yl.toFixed(1)}" r="2.8" fill="${dotColor}"/>`;
+  }).join('');
+
+  const gridLines = [0, 0.5, 1].map(r => {
+    const v = M.max - (M.max - M.min) * r;
+    const yy = M.y(v);
+    return `<line x1="${CHART.padL}" y1="${yy.toFixed(1)}" x2="${CHART.w - CHART.padR}" y2="${yy.toFixed(1)}"
+      stroke="#eef0f3" stroke-width="1"/>
+      <text x="${CHART.padL}" y="${(yy - 4).toFixed(1)}" fill="#9ca3af" style="font-size:10px">${fmt(v)}</text>`;
+  }).join('');
+
+  return `<div class="chart-wrap">
+    <svg viewBox="0 0 ${CHART.w} ${CHART.h}" preserveAspectRatio="xMidYMid meet"
+      style="width:100%; height:auto; display:block; border:1px solid #e5e7eb; border-radius:6px">
+      ${gridLines}
+      <line x1="${sepX.toFixed(1)}" y1="${CHART.padT}" x2="${sepX.toFixed(1)}" y2="${CHART.h - CHART.padB}"
+        stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>
+      <path d="${path}" fill="none" stroke="#0f9d58" stroke-width="2"/>
+      ${predLines}
+      ${marks}
+      <circle cx="${M.x(M.idxOf[lastBar.date]).toFixed(1)}" cy="${M.y(lastBar.close).toFixed(1)}" r="3" fill="#0f9d58"/>
+      <text x="${CHART.padL}" y="16" fill="#6b7280" style="font-size:10px">
+        收盘价 ${fmt(lastBar.close)}（${lastBar.date}）｜橙虚线=预测高 蓝虚线=预测低｜端点：绿命中 红未中 灰待验证｜竖虚线右侧为预测
+      </text>
+      <rect id="chart_hitarea" x="${CHART.padL}" y="${CHART.padT}"
+        width="${CHART.w - CHART.padL - CHART.padR}" height="${CHART.h - CHART.padT - CHART.padB}"
+        fill="transparent" style="cursor:crosshair"/>
+      <line id="chart_cursor" x1="0" y1="${CHART.padT}" x2="0" y2="${CHART.h - CHART.padB}"
+        stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" style="display:none"/>
+      <circle id="chart_dot" r="4" fill="#0f9d58" stroke="#fff" stroke-width="1.5" style="display:none"/>
+    </svg>
+    <div class="chart-tip" id="chart_tip" style="display:none"></div>
+  </div>`;
+}
+
+function bindChartHover(bars, predictions, details) {
+  const wrap = document.querySelector('.chart-wrap');
+  if (!wrap) return;
+  const svg = wrap.querySelector('svg');
+  const tip = wrap.querySelector('.chart-tip');
+  const cursor = wrap.querySelector('#chart_cursor');
+  const dot = wrap.querySelector('#chart_dot');
+  const hit = wrap.querySelector('#chart_hitarea');
+  if (!svg || !tip || !hit) return;
+
+  const M = chartModel(bars, predictions, details);
+
+  function hide() {
+    tip.style.display = 'none';
+    cursor.style.display = 'none';
+    dot.style.display = 'none';
+  }
+
+  hit.addEventListener('mousemove', (e) => {
+    const rect = svg.getBoundingClientRect();
+    const vx = (e.clientX - rect.left) * (CHART.w / rect.width);
+
+    let best = 0, bestDist = Infinity;
+    for (let i = 0; i < M.allDates.length; i++) {
+      const d = Math.abs(M.x(i) - vx);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    const date = M.allDates[best];
+    const cx = M.x(best);
+    const bar = M.byDate[date];
+    const pred = M.predMap[date];
+    const act = M.actualMap[date];
+
+    const lines = ['<b>' + esc(date) + '</b>'];
+    if (bar) {
+      const i = bars.findIndex(b => b.date === date);
+      const prev = i > 0 ? bars[i - 1].close : bar.open;
+      const chg = prev ? (bar.close / prev - 1) : 0;
+      lines.push('开 ' + fmt(bar.open) + '　高 ' + fmt(bar.high));
+      lines.push('低 ' + fmt(bar.low) + '　收 ' + fmt(bar.close));
+      lines.push('涨跌 ' + pctSigned(chg));
+    } else {
+      lines.push('<span style="color:#cbd5e1">无历史行情</span>');
+    }
+    if (pred) {
+      lines.push('<span style="color:#93c5fd">预测</span> 高 ' + fmt(pred.high) + '　低 ' + fmt(pred.low));
+      lines.push('<span style="color:#93c5fd">' + esc(stageNames[pred.stage] || pred.stage) + '</span>');
+    }
+    if (act) {
+      lines.push('<span style="color:#cbd5e1">实际</span> 高 ' + fmt(act.actual_high) + '　低 ' + fmt(act.actual_low));
+      lines.push(
+        '高点' + (act.high_hit ? '<span style="color:#4ade80">命中</span>' : '<span style="color:#f87171">未中</span>') +
+        '　低点' + (act.low_hit ? '<span style="color:#4ade80">命中</span>' : '<span style="color:#f87171">未中</span>')
+      );
+    }
+
+    tip.innerHTML = lines.join('<br>');
+    tip.style.display = 'block';
+
+    const px = cx * (rect.width / CHART.w);
+    const tipW = tip.offsetWidth || 150;
+    tip.style.left = Math.max(4, Math.min(px + 14, rect.width - tipW - 4)) + 'px';
+    tip.style.top = '10px';
+
+    cursor.setAttribute('x1', cx);
+    cursor.setAttribute('x2', cx);
+    cursor.style.display = '';
+    if (bar) {
+      dot.setAttribute('cx', cx);
+      dot.setAttribute('cy', M.y(bar.close));
+      dot.style.display = '';
+    } else {
+      dot.style.display = 'none';
+    }
+  });
+
+  hit.addEventListener('mouseleave', hide);
+}
+
+function renderReview(d) {
+  const m = d.metrics;
+  if (!m) {
+    $('#r_kpis').innerHTML = '<div class="muted">暂无已回填的实际值，无法复盘。</div>';
+  } else {
+    $('#r_kpis').innerHTML = [
+      kpi('样本数', m.samples, '条'),
+      kpi('高点覆盖', pct(m.high_coverage), ''),
+      kpi('低点覆盖', pct(m.low_coverage), ''),
+      kpi('高MAPE', pct(m.high_mape), ''),
+      kpi('低MAPE', pct(m.low_mape), ''),
+      kpi('方向准确率', pct(m.direction_accuracy), ''),
+      kpi('超额收益', pct(m.strategy_return - m.benchmark_return), ''),
+    ].join('');
+  }
+  const rows = d.details || [];
+  $('#r_rows').innerHTML = rows.map(x => {
+    const hiErr = x.predicted_high ? (x.actual_high - x.predicted_high) / x.predicted_high : null;
+    const loErr = x.predicted_low ? (x.actual_low - x.predicted_low) / x.predicted_low : null;
+    return `<tr>
+      <td>${esc(x.target_date)}</td><td>${stageLabel(x.stage)}</td>
+      <td>${fmt(x.predicted_high)}</td><td>${fmt(x.actual_high)}</td><td>${pctSigned(hiErr)}</td>
+      <td>${x.high_hit ? '<span class="up">命中</span>' : '<span class="down">未中</span>'}</td>
+      <td>${fmt(x.predicted_low)}</td><td>${fmt(x.actual_low)}</td><td>${pctSigned(loErr)}</td>
+      <td>${x.low_hit ? '<span class="up">命中</span>' : '<span class="down">未中</span>'}</td>
+      <td>${x.direction_correct ? '<span class="up">对</span>' : '<span class="down">错</span>'}</td></tr>`;
+  }).join('') || '<tr><td colspan="11" class="muted">暂无复盘数据</td></tr>';
+}
+
+async function loadReview(symbol) {
+  const sym = symbol || $('#r_symbol').value || currentStock;
+  if (!sym) {
+    $('#r_title').textContent = '复盘';
+    $('#r_chart').innerHTML = '<div class="muted">股票池为空，请先到设置页添加股票。</div>';
+    $('#r_kpis').innerHTML = '';
+    $('#r_rows').innerHTML = '';
+    return;
+  }
+  currentStock = sym;
+  if ($('#r_symbol').value !== sym) $('#r_symbol').value = sym;
+  $('#r_title').textContent = '复盘 · ' + (symbolNames[sym] || sym);
+  $('#r_chart').innerHTML = '<div class="muted">加载中…</div>';
+  $('#r_kpis').innerHTML = '';
+  $('#r_rows').innerHTML = '';
+  try {
+    const d = await api('/api/stock/' + sym);
+    $('#r_title').textContent = '复盘 · ' + (d.name || d.symbol) + '（' + d.symbol + '） · ' + d.market;
+    $('#r_chart').innerHTML = renderChart(d.bars, d.predictions, d.details);
+    bindChartHover(d.bars, d.predictions, d.details);
+    renderReview(d);
+  } catch(e) {
+    $('#r_chart').innerHTML = '<div class="muted">加载失败：' + esc(e.message) + '</div>';
+  }
 }
 
 async function viewStock(symbol) {
-  switchTab('watch');
-  $('#stock-detail-card').style.display = 'block';
-  $('#detail_title').textContent = '股票详情 · ' + symbol;
-  $('#stock_chart').innerHTML = '<div class="muted">加载中…</div>';
-  try {
-    const d = await api('/api/stock/' + symbol);
-    $('#detail_title').textContent = '股票详情 · ' + d.symbol + (d.name ? '（' + d.name + '）' : '') + ' · ' + d.market;
-    $('#stock_chart').innerHTML = renderChart(d.bars);
-    $('#stock_preds').innerHTML = d.predictions.map(p => `
-      <tr><td>${esc(p.target_date)}</td><td>${stageLabel(p.stage)}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
-      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${esc(p.model.name)}</td></tr>`
-    ).join('') || '<tr><td colspan="7" class="muted">暂无预测记录</td></tr>';
-  } catch(e) {
-    $('#stock_chart').innerHTML = '<div class="muted">加载失败：' + esc(e.message) + '</div>';
+  switchTab('review');
+  await loadReview(symbol);
+}
+
+async function ensureReview() {
+  if (!$('#r_symbol').options.length) {
+    // 股票池还没加载（例如直接点复盘 tab），先拉一次概览填充下拉
+    await loadOverview();
   }
+  const sym = currentStock || ($('#r_symbol').options.length ? $('#r_symbol').options[0].value : null);
+  await loadReview(sym);
 }
 
 async function loadPredictions(append = false) {
@@ -410,7 +681,8 @@ async function loadPredictions(append = false) {
     if (!append) predOffset = 0;
     const list = await api('/api/predictions?limit=50&offset=' + predOffset);
     const html = list.map(p => `
-      <tr><td>${stockLabel(p.symbol)}</td><td>${esc(p.target_date)}</td><td>${stageLabel(p.stage)}</td>
+      <tr><td><span class="link" data-act="viewStock" data-arg="${esc(p.symbol)}">${stockLabel(p.symbol)}</span></td>
+      <td>${esc(p.target_date)}</td><td>${stageLabel(p.stage)}</td>
       <td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
       <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${esc(p.model.name)}</td></tr>`
     ).join('');
@@ -425,7 +697,7 @@ async function loadAccuracy() {
   try {
     const r = await api('/api/accuracy');
     $('#accuracy').innerHTML = r.summary.map(s => { const m = s.metrics; return `
-      <tr><td>${stockLabel(s.symbol)}</td><td>${m.samples}</td>
+      <tr><td><span class="link" data-act="viewStock" data-arg="${esc(s.symbol)}">${stockLabel(s.symbol)}</span></td><td>${m.samples}</td>
       <td>${pct(m.high_coverage)}</td><td>${pct(m.low_coverage)}</td>
       <td>${pct(m.high_mape)}</td><td>${pct(m.direction_accuracy)}</td>
       <td>${pct(m.strategy_return - m.benchmark_return, 2)}</td></tr>`;
@@ -526,16 +798,25 @@ async function purgeCache() {
   try { await post('/api/cache/purge', {}); flash('已清理过期缓存。', true); await loadOverview(); }
   catch(e) { flash(e.message, false); }
 }
-async function runBackfill() {
-  try { const r = await post('/api/backfill', {}); flash('回填：新增 ' + r.filled + '，已存在 ' + r.skipped + '，待数据 ' + r.pending, true); await loadAccuracy(); }
+async function runBackfill(symbol) {
+  try {
+    const r = await post('/api/backfill', symbol ? { symbol } : {});
+    flash('回填：新增 ' + r.filled + '，已存在 ' + r.skipped + '，待数据 ' + r.pending, true);
+    await loadAccuracy();
+    if (symbol) await viewStock(symbol);
+  }
   catch(e) { flash(e.message, false); }
+}
+async function backfillCurrent() {
+  if (!currentStock) return;
+  await runBackfill(currentStock);
 }
 async function runPredict() {
   const btn = $('#predict_btn'); btn.disabled = true; btn.textContent = '预测中…';
-  const symbols = Array.from($('#p_symbol').selectedOptions).map(o => o.value);
+  const symbol = $('#p_symbol').value;
   const stages = Array.from(document.querySelectorAll('.stage_cb:checked')).map(c => c.value);
   if (!stages.length) { flash('请至少选择一个阶段', false); btn.disabled = false; btn.textContent = '运行预测'; return; }
-  const body = { symbols: symbols.length ? symbols : undefined, stages, market: $('#p_market').value || undefined };
+  const body = { symbols: symbol ? [symbol] : undefined, stages, market: $('#p_market').value || undefined };
   try {
     const { task_id } = await post('/api/predict', body);
     let task = { status: 'running' };
@@ -579,7 +860,11 @@ async function deleteUser(username) {
 }
 
 document.querySelectorAll('nav button').forEach(b => {
-  b.onclick = () => { switchTab(b.dataset.tab); if (b.dataset.tab === 'settings') refreshSettings(); };
+  b.onclick = () => {
+    switchTab(b.dataset.tab);
+    if (b.dataset.tab === 'settings') refreshSettings();
+    if (b.dataset.tab === 'review') ensureReview();
+  };
 });
 // 行内按钮统一用 data-act 委托，避免内联 onclick 拼接用户输入造成注入
 document.addEventListener('click', (e) => {

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -306,7 +307,9 @@ class _Handler(BaseHTTPRequestHandler):
         return Evaluator(self.service).accuracy()
 
     def _stock_detail(self, symbol: str) -> dict:
-        """返回单只股票最近走势与预测记录。"""
+        """返回单只股票最近走势、预测记录与历史复盘（预测 vs 实际）。"""
+        from .evaluate import Evaluator
+
         cfg = self.service.settings.find_symbol(symbol)
         provider = self.service.provider_for(cfg.market)
         end = date.today()
@@ -328,12 +331,15 @@ class _Handler(BaseHTTPRequestHandler):
             bars_json = []
 
         preds = self.service.store.list_predictions(symbol=symbol, limit=20)
+        review = Evaluator(self.service).accuracy(symbol=symbol)
         return {
             "symbol": symbol,
             "market": cfg.market.value,
             "name": cfg.name,
             "bars": bars_json,
             "predictions": [p.model_dump(mode="json") for p in preds],
+            "metrics": review["summary"][0]["metrics"] if review["summary"] else None,
+            "details": review["details"],
         }
 
     def _send_task(self, task_id: str) -> None:
@@ -667,8 +673,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.service.store.log_run("symbol_remove", symbol, user["username"])
         self._send_json({"removed": symbol})
 
-    def log_message(self, format, *args):  # noqa: A002 - 精简访问日志
-        pass
+    def log_message(self, format, *args):  # noqa: A002 - 访问日志落到 stderr/日志文件
+        try:
+            sys.stderr.write(f"[web] {self.address_string()} {format % args}\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001 - 日志失败不影响服务
+            pass
 
 
 def run_server(
