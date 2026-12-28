@@ -4,4 +4,6 @@ __pycache__/
 data/*.db
 data/*.db-*
 data/reports/
+data/web.log
+data/web.pid
 config/secrets.yaml

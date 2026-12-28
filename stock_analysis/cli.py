@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import signal
 import subprocess
 import sys
-from datetime import date
+import time
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .backtest import Backtester
-from .config import load_settings
+from .config import PROJECT_ROOT, load_settings
 from .report import export, render_detail, render_terminal
 from .scheduler import register_jobs, run_stage
 from .schemas import MARKET_TIMEZONES, Market, Stage
@@ -72,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--daemon", action="store_true", help="以后台进程运行")
     w.add_argument("--log", default=None, help="后台运行时的日志文件路径（默认 data/web.log）")
+    w.add_argument("--stop", action="store_true", help="停止正在运行的 Web 服务（依据 data/web.pid）")
 
     e = sub.add_parser("evaluate", help="回填实际值并统计预测准确率")
     e.add_argument("--symbol", help="只统计某只股票")
@@ -203,15 +208,178 @@ def cmd_cache(args, service: PredictionService) -> int:
 def cmd_web(args, service: PredictionService) -> int:
     from .webapp import run_server
 
+    if args.stop:
+        return _stop_web()
     if args.daemon:
         return _run_web_daemon(args)
-    run_server(service, args.host, args.port)
+
+    _write_pid(os.getpid(), args.host, args.port)
+    try:
+        run_server(service, args.host, args.port)
+    finally:
+        _clear_pid()
+    return 0
+
+
+# ---------- Web 服务的 PID 文件与进程控制 ----------
+
+
+def _pid_file() -> Path:
+    return PROJECT_ROOT / "data" / "web.pid"
+
+
+def _write_pid(pid: int, host: str, port: int) -> None:
+    path = _pid_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "host": host,
+                "port": port,
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _read_pid() -> dict | None:
+    path = _pid_file()
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _clear_pid() -> None:
+    path = _pid_file()
+    if path.exists():
+        path.unlink()
+
+
+def _pid_alive(pid: int) -> bool:
+    """判断进程是否仍在运行（不使用 psutil 依赖）。"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _process_exe(pid: int) -> str:
+    """返回进程可执行文件路径，取不到返回空串（用于避免误杀）。"""
+    if sys.platform != "win32":
+        try:
+            return str(Path(f"/proc/{pid}/exe").resolve())
+        except OSError:
+            return ""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return buffer.value
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _terminate(pid: int) -> None:
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_TERMINATE = 0x0001
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+        if handle:
+            try:
+                kernel32.TerminateProcess(handle, 1)
+            finally:
+                kernel32.CloseHandle(handle)
+        return
+    os.kill(pid, signal.SIGTERM)
+
+
+def _stop_web() -> int:
+    """依据 PID 文件停止 Web 服务；校验进程身份，避免误杀被复用的 PID。"""
+    info = _read_pid()
+    if info is None:
+        print("未找到 data/web.pid，服务可能不是通过本命令启动的。")
+        print("可手动查找：")
+        print(
+            '  Get-CimInstance Win32_Process -Filter "Name=\'python.exe\'" | '
+            'Where-Object { $_.CommandLine -like "*stock_analysis.cli web*" }'
+        )
+        return 1
+
+    pid = int(info.get("pid", 0))
+    if not _pid_alive(pid):
+        _clear_pid()
+        print(f"服务已不在运行（PID {pid}），已清理 PID 文件。")
+        return 0
+
+    exe = _process_exe(pid)
+    if exe and "python" not in Path(exe).name.lower():
+        print(f"PID {pid} 对应的进程不是 Python（{exe}），为安全起见不终止。")
+        print("可能是 PID 被系统复用，请手动确认后再处理。")
+        return 1
+
+    _terminate(pid)
+    for _ in range(30):
+        if not _pid_alive(pid):
+            break
+        time.sleep(0.1)
+
+    if _pid_alive(pid):
+        print(f"已发送终止信号，但 PID {pid} 仍在运行，请手动检查。")
+        return 1
+
+    _clear_pid()
+    print(f"已停止 Web 服务（PID {pid}，端口 {info.get('port')}）。")
     return 0
 
 
 def _run_web_daemon(args) -> int:
     """以后台进程启动 Web 服务，输出重定向到日志文件。"""
-    from .config import PROJECT_ROOT
+    existing = _read_pid()
+    if existing:
+        pid = int(existing.get("pid", 0))
+        if _pid_alive(pid):
+            print(
+                f"已有 Web 服务在运行（PID {pid}，端口 {existing.get('port')}）。"
+            )
+            print("如需重启，请先执行：python -m stock_analysis.cli web --stop")
+            return 1
+        _clear_pid()
 
     log_path = Path(args.log) if args.log else PROJECT_ROOT / "data" / "web.log"
     if not log_path.is_absolute():
@@ -244,9 +412,11 @@ def _run_web_daemon(args) -> int:
             **popen_kwargs,
         )
 
+    _write_pid(proc.pid, args.host, args.port)
     print(f"Web 服务已在后台启动（PID {proc.pid}）。")
     print(f"访问地址：http://{args.host}:{args.port}")
     print(f"日志文件：{log_path}")
+    print("停止服务：python -m stock_analysis.cli web --stop")
     return 0
 
 

@@ -33,12 +33,25 @@ pip install -e ".[cn,us]"   # 同时装 A 股 + 美股数据源
 # 1. 启动 Web 服务
 python -m stock_analysis.cli web --port 8080 --host 0.0.0.0
 
-# 或以后台服务运行（日志写入 data/web.log）
+# 或以后台服务运行（日志写入 data/web.log，PID 写入 data/web.pid）
 python -m stock_analysis.cli web --port 8080 --host 0.0.0.0 --daemon
 
 # 2. 浏览器打开 http://127.0.0.1:8080
 #    首次跳转登录页 → 注册账号（第一个账号自动成为管理员）
 ```
+
+### 重启 / 停止后台服务
+
+```powershell
+# 停止（读取 data/web.pid，校验进程身份后终止）
+python -m stock_analysis.cli web --stop
+
+# 重启 = 先停再起
+python -m stock_analysis.cli web --stop
+python -m stock_analysis.cli web --port 8080 --host 0.0.0.0 --daemon
+```
+
+> 注意：页面里启动的「周期预测」调度器是内存状态，服务重启后会回到「已停止」，需在设置页重新点一次「启动周期预测」。
 
 ## 命令行使用
 
@@ -54,6 +67,7 @@ python -m stock_analysis.cli web --port 8080 --host 0.0.0.0 --daemon
 | `run-once --market CN --stage overnight` | 手动执行某市场某阶段任务 |
 | `cache stats` / `cache clear` / `cache purge` | 查看 / 清空 / 清理缓存 |
 | `web [--host 127.0.0.1] [--port 8000] [--daemon] [--log 路径]` | 启动 Web 界面，`--daemon` 后台运行 |
+| `web --stop` | 停止后台运行的 Web 服务（依据 `data/web.pid`） |
 
 示例：
 
