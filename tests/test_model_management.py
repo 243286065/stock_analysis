@@ -1,4 +1,4 @@
-"""模型添加/删除的测试。用临时 models.yaml，不触碰真实配置。"""
+"""模型添加/删除的测试。用临时数据库与临时 models.yaml，不触碰真实配置。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ def service(tmp_path):
     from stock_analysis.service import PredictionService
 
     settings = load_settings()
+    settings.database.path = str(tmp_path / "test.db")
+    settings.active_model = "stat-baseline"
     models_file = tmp_path / "models.yaml"
     models_file.write_text(
         "models:\n"
@@ -66,7 +68,7 @@ def test_remove_active_model_raises(service):
     from stock_analysis.webapp import remove_model
 
     with pytest.raises(ValueError):
-        remove_model(service, service.settings.active_model)
+        remove_model(service, service.registry.active_name)
 
 
 def test_remove_stat_model_raises(service):
@@ -76,11 +78,8 @@ def test_remove_stat_model_raises(service):
         remove_model(service, "stat-extra")
 
 
-def test_add_model_with_api_key(service, monkeypatch, tmp_path):
-    import stock_analysis.config as cfg
+def test_add_model_with_api_key(service):
     from stock_analysis.webapp import add_model
-
-    monkeypatch.setattr(cfg, "SECRETS_PATH", tmp_path / "secrets.yaml")
 
     add_model(
         service,
@@ -95,6 +94,6 @@ def test_add_model_with_api_key(service, monkeypatch, tmp_path):
     entry = service.registry.get("deepseek")
     assert entry.config.api_key == "sk-test123"
     assert entry.config.base_url == "https://api.deepseek.com"
-    # key 写入 secrets.yaml，且不落 models.yaml（exclude）
-    assert cfg.load_secrets()["deepseek"] == "sk-test123"
+    # key 存数据库，且不参与 payload（exclude）
+    assert service.store.get_model("deepseek")["api_key"] == "sk-test123"
     assert "api_key" not in entry.config.model_dump()

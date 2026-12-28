@@ -25,10 +25,7 @@ from .config import (
     StatModelConfig,
     SymbolConfig,
     compute_config_hash,
-    delete_secret,
-    load_model_configs,
     load_settings,
-    save_secret,
 )
 from .schemas import Market, Stage
 from .service import PredictionService
@@ -62,17 +59,10 @@ def _friendly_error(exc: Exception) -> str:
 
 
 def activate_model(service: PredictionService, name: str) -> None:
-    """切换 active model：内存生效并写回 settings.yaml 持久化。"""
+    """切换 active model：内存生效并写回数据库持久化。"""
     if not service.registry.has(name):
         raise KeyError(f"模型 {name} 未定义，可用：{service.registry.names}")
-    service.settings.active_model = name
-
-    path = PROJECT_ROOT / "config" / "settings.yaml"
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    raw["active_model"] = name
-    path.write_text(
-        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
-    )
+    service.registry.set_active(name)
 
 
 def infer_market(symbol: str) -> Market:
@@ -113,21 +103,8 @@ def remove_symbol(service: PredictionService, symbol: str) -> str:
     return symbol
 
 
-_MODELS_HEADER = "# 模型配置。可增删条目，切换 active_model 即可换模型。\n\n"
-
-
-def _save_models(settings, configs) -> None:
-    path = settings.resolve(settings.models_file)
-    body = yaml.safe_dump(
-        {"models": [c.model_dump(mode="json") for c in configs]},
-        allow_unicode=True,
-        sort_keys=False,
-    )
-    path.write_text(_MODELS_HEADER + body, encoding="utf-8")
-
-
 def add_model(service: PredictionService, body: dict) -> dict:
-    """新增模型配置并持久化到 models.yaml，运行时立即生效。"""
+    """新增模型配置并持久化到数据库，运行时立即生效。"""
     name = (body.get("name") or "").strip()
     provider = (body.get("provider") or "").strip().lower()
     if not name:
@@ -137,7 +114,7 @@ def add_model(service: PredictionService, body: dict) -> dict:
     if service.registry.has(name):
         raise ValueError(f"模型 {name} 已存在")
 
-    configs = load_model_configs(service.settings)
+    api_key = ""
     if provider == "stat":
         cfg = StatModelConfig(name=name)
     else:
@@ -150,31 +127,21 @@ def add_model(service: PredictionService, body: dict) -> dict:
             kwargs["base_url"] = base_url
         cfg = RemoteModelConfig(**kwargs)
         api_key = (body.get("api_key") or "").strip()
-        if api_key:
-            save_secret(name, api_key)
-            cfg.api_key = api_key
 
-    configs.append(cfg)
-    _save_models(service.settings, configs)
-    service.registry.add(cfg)
+    service.registry.add(cfg, api_key=api_key)
     return {"name": name, "provider": provider, "config_hash": compute_config_hash(cfg)}
 
 
 def remove_model(service: PredictionService, name: str) -> str:
-    """从 models.yaml 移除模型。禁止删除当前激活模型和统计基线。"""
+    """从数据库移除模型。禁止删除当前激活模型和统计基线。"""
     name = name.strip()
-    if name == service.settings.active_model:
+    if name == service.registry.active_name:
         raise ValueError("不能删除当前激活的模型，请先切换到其它模型")
     if not service.registry.has(name):
         raise KeyError(f"模型 {name} 不存在")
-    configs = load_model_configs(service.settings)
-    target = next(c for c in configs if c.name == name)
-    if target.provider == "stat":
+    if service.registry.config(name).provider == "stat":
         raise ValueError("不能删除统计基线模型")
-    configs = [c for c in configs if c.name != name]
-    _save_models(service.settings, configs)
     service.registry.remove(name)
-    delete_secret(name)
     return name
 
 
@@ -257,9 +224,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _overview(self) -> dict:
         s = self.service
+        active = s.registry.active_name
         models = []
         for entry in s.registry.describe():
-            entry["active"] = entry["name"] == s.settings.active_model
+            entry["active"] = entry["name"] == active
             models.append(entry)
         preds = s.store.list_predictions(limit=1)
         logs = s.store.list_run_logs(limit=100)
@@ -267,7 +235,7 @@ class _Handler(BaseHTTPRequestHandler):
             (l["created_at"] for l in logs if l["kind"] == "backfill"), None
         )
         return {
-            "active_model": s.settings.active_model,
+            "active_model": active,
             "data_provider": s.settings.data.provider,
             "models": models,
             "cache": s.store.cache_stats(),

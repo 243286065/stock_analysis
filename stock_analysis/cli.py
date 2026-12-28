@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from datetime import date
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .backtest import Backtester
@@ -68,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("web", help="启动 Web 观测与管理界面")
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--daemon", action="store_true", help="以后台进程运行")
+    w.add_argument("--log", default=None, help="后台运行时的日志文件路径（默认 data/web.log）")
 
     e = sub.add_parser("evaluate", help="回填实际值并统计预测准确率")
     e.add_argument("--symbol", help="只统计某只股票")
@@ -82,11 +86,11 @@ def _load_service() -> PredictionService:
 
 
 def cmd_models(args, service: PredictionService) -> int:
-    print(f"active_model: {service.settings.active_model}")
+    print(f"active_model: {service.registry.active_name}")
     print(f"{'name':<16} {'provider':<10} {'config_hash':<14}")
     print("-" * 42)
     for entry in service.registry.describe():
-        marker = " *" if entry["name"] == service.settings.active_model else ""
+        marker = " *" if entry["name"] == service.registry.active_name else ""
         print(f"{entry['name']:<16} {entry['provider']:<10} {entry['config_hash']:<14}{marker}")
     return 0
 
@@ -199,7 +203,50 @@ def cmd_cache(args, service: PredictionService) -> int:
 def cmd_web(args, service: PredictionService) -> int:
     from .webapp import run_server
 
+    if args.daemon:
+        return _run_web_daemon(args)
     run_server(service, args.host, args.port)
+    return 0
+
+
+def _run_web_daemon(args) -> int:
+    """以后台进程启动 Web 服务，输出重定向到日志文件。"""
+    from .config import PROJECT_ROOT
+
+    log_path = Path(args.log) if args.log else PROJECT_ROOT / "data" / "web.log"
+    if not log_path.is_absolute():
+        log_path = PROJECT_ROOT / log_path
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "stock_analysis.cli",
+        "web",
+        "--host", args.host,
+        "--port", str(args.port),
+    ]
+    popen_kwargs: dict = {"cwd": str(PROJECT_ROOT)}
+    if sys.platform == "win32":
+        # 脱离控制台、独立进程组，父进程退出后服务继续运行
+        popen_kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    with open(log_path, "a", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            **popen_kwargs,
+        )
+
+    print(f"Web 服务已在后台启动（PID {proc.pid}）。")
+    print(f"访问地址：http://{args.host}:{args.port}")
+    print(f"日志文件：{log_path}")
     return 0
 
 

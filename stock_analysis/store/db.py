@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS run_logs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS models (
+    name       TEXT PRIMARY KEY,
+    payload    TEXT NOT NULL,
+    api_key    TEXT NOT NULL DEFAULT '',
+    is_active  INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_model_cache_expiry ON model_cache(expires_at);
 CREATE INDEX IF NOT EXISTS idx_bars_cache_expiry ON bars_cache(expires_at);
 CREATE INDEX IF NOT EXISTS idx_predictions_target ON predictions(target_date, stage);
@@ -252,6 +260,54 @@ class Store:
                 "SELECT * FROM prediction_actuals ORDER BY target_date DESC"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ---------- 模型配置 ----------
+
+    def list_models(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT name, payload, api_key, is_active, updated_at FROM models ORDER BY name"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_model(self, name: str) -> dict | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT name, payload, api_key, is_active, updated_at FROM models WHERE name = ?",
+                (name,),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def save_model(self, name: str, payload: str, api_key: str = "") -> None:
+        """新增或更新模型配置；不改变其激活状态。"""
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO models (name, payload, api_key, is_active, updated_at)
+                VALUES (?, ?, ?, 0, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    payload = excluded.payload,
+                    api_key = excluded.api_key,
+                    updated_at = excluded.updated_at
+                """,
+                (name, payload, api_key, _iso(_utc_now())),
+            )
+
+    def delete_model(self, name: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM models WHERE name = ?", (name,))
+
+    def set_active_model(self, name: str) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE models SET is_active = 0")
+            conn.execute("UPDATE models SET is_active = 1 WHERE name = ?", (name,))
+
+    def get_active_model(self) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT name FROM models WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+        return None if row is None else row["name"]
 
     # ---------- 模型推理缓存 ----------
 

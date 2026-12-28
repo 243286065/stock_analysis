@@ -47,7 +47,7 @@ def run_stage(service: PredictionService, market: Market, stage: Stage) -> list:
             target,
             stage,
             market=market,
-            model_name=service.settings.active_model,
+            model_name=service.registry.active_name,
         )
         if predictions:
             print(render_terminal(predictions))

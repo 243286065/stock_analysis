@@ -33,10 +33,10 @@ models:
   min_probability: 0.05
   max_probability: 0.95
   prompt_version: v2
-- provider: openai
+- provider: custom
   name: deepseek
-  model: xxx
-  base_url: sss
+  model: deepssek
+  base_url: https://api.openai.com/v1
   api_key_env: OPENAI_API_KEY
   temperature: 0.2
   max_tokens: 800

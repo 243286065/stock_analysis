@@ -108,7 +108,7 @@ class PredictionService:
             bars, pred_cfg, pred_cfg.baseline_model_config(), reference, limit
         )
 
-        model = self._registry.get(model_name or self._settings.active_model)
+        model = self._registry.get(model_name or self._registry.active_name)
         ctx = ModelContext(
             symbol=symbol,
             market=market,
@@ -210,7 +210,7 @@ class PredictionService:
 
     def _should_fetch_news(self, model_name: str | None) -> bool:
         """仅当实际使用的模型是远端 LLM 时才需要新闻，统计基线不需要。"""
-        model = self._registry.get(model_name or self._settings.active_model)
+        model = self._registry.get(model_name or self._registry.active_name)
         return isinstance(model.config, RemoteModelConfig)
 
     @staticmethod
