@@ -21,7 +21,7 @@ def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     if salt is None:
         salt = secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt), 100_000
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), 600_000
     ).hex()
     return digest, salt
 

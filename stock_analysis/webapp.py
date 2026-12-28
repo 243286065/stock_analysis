@@ -145,6 +145,54 @@ def remove_model(service: PredictionService, name: str) -> str:
     return name
 
 
+# 周期性预测调度器（BackgroundScheduler），随 Web 进程运行
+_SCHEDULER = None
+_SCHEDULER_LOCK = threading.Lock()
+
+
+def _scheduler_status() -> dict:
+    with _SCHEDULER_LOCK:
+        scheduler = _SCHEDULER
+    if scheduler is None or not scheduler.running:
+        return {"running": False, "jobs": []}
+    jobs = []
+    for job in scheduler.get_jobs():
+        next_run = getattr(job, "next_run_time", None)
+        jobs.append({
+            "name": job.name,
+            "next_run": next_run.isoformat() if next_run else None,
+        })
+    return {"running": True, "jobs": jobs}
+
+
+def _scheduler_start(service: PredictionService) -> bool:
+    global _SCHEDULER
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER is not None and _SCHEDULER.running:
+            return False
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from zoneinfo import ZoneInfo
+
+        from .scheduler import register_jobs
+        from .schemas import MARKET_TIMEZONES, Market
+
+        scheduler = BackgroundScheduler(timezone=ZoneInfo(MARKET_TIMEZONES[Market.CN]))
+        register_jobs(scheduler, service)
+        scheduler.start()
+        _SCHEDULER = scheduler
+        return True
+
+
+def _scheduler_stop() -> bool:
+    global _SCHEDULER
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER is None:
+            return False
+        _SCHEDULER.shutdown(wait=False)
+        _SCHEDULER = None
+        return True
+
+
 class _Handler(BaseHTTPRequestHandler):
     service: PredictionService = None  # type: ignore[assignment]
 
@@ -230,10 +278,7 @@ class _Handler(BaseHTTPRequestHandler):
             entry["active"] = entry["name"] == active
             models.append(entry)
         preds = s.store.list_predictions(limit=1)
-        logs = s.store.list_run_logs(limit=100)
-        last_backfill = next(
-            (l["created_at"] for l in logs if l["kind"] == "backfill"), None
-        )
+        last_backfill = s.store.last_log_time("backfill")
         return {
             "active_model": active,
             "data_provider": s.settings.data.provider,
@@ -331,6 +376,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/models":
                 if self._require_auth():
                     self._send_json(self._overview()["models"])
+            elif path == "/api/scheduler":
+                if self._require_auth():
+                    self._send_json(_scheduler_status())
             elif path == "/api/cache":
                 if self._require_auth():
                     self._send_json(self.service.store.cache_stats())
@@ -383,6 +431,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._add_model(body)
             elif path == "/api/models/delete":
                 self._remove_model(body)
+            elif path == "/api/scheduler/start":
+                self._start_scheduler(body)
+            elif path == "/api/scheduler/stop":
+                self._stop_scheduler(body)
             elif path == "/api/cache/clear":
                 self._clear_cache()
             elif path == "/api/cache/purge":
@@ -495,6 +547,26 @@ class _Handler(BaseHTTPRequestHandler):
         name = remove_model(self.service, body.get("name", ""))
         self.service.store.log_run("model_remove", name, user["username"])
         self._send_json({"removed": name})
+
+    def _start_scheduler(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        started = _scheduler_start(self.service)
+        self.service.store.log_run(
+            "scheduler_start", "started" if started else "already_running", user["username"]
+        )
+        self._send_json({"running": True, "changed": started})
+
+    def _stop_scheduler(self, body: dict) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        stopped = _scheduler_stop()
+        self.service.store.log_run(
+            "scheduler_stop", "stopped" if stopped else "not_running", user["username"]
+        )
+        self._send_json({"running": False, "changed": stopped})
 
     def _clear_cache(self) -> None:
         user = self._require_auth()
@@ -612,6 +684,7 @@ def run_server(
     except KeyboardInterrupt:
         pass
     finally:
+        _scheduler_stop()
         server.server_close()
 
 

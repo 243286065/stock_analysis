@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pandas as pd
@@ -194,17 +195,25 @@ class PredictionService:
         market: Market | None = None,
         model_name: str | None = None,
         persist: bool = True,
+        max_workers: int = 4,
     ) -> list[Prediction]:
-        """对股票池内（可指定市场）的所有标的批量预测。"""
+        """对股票池内（可指定市场）的所有标的并发预测，保持输入顺序。"""
         symbols = [
             item
             for item in self._settings.symbols
             if market is None or item.market is market
         ]
-        return [
-            self.predict(item, target_date, stage, model_name=model_name, persist=persist)
-            for item in symbols
-        ]
+        if not symbols:
+            return []
+        if len(symbols) == 1:
+            return [self.predict(symbols[0], target_date, stage, model_name=model_name, persist=persist)]
+
+        def _run(item: SymbolConfig) -> Prediction:
+            return self.predict(item, target_date, stage, model_name=model_name, persist=persist)
+
+        workers = min(max_workers, len(symbols))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            return list(executor.map(_run, symbols))
 
     # ---------- 内部 ----------
 

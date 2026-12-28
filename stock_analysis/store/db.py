@@ -564,3 +564,11 @@ class Store:
                 (limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def last_log_time(self, kind: str) -> str | None:
+        """返回某类日志最近一次的时间，供概览等只关心最新一条的场景使用。"""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT MAX(created_at) FROM run_logs WHERE kind = ?", (kind,)
+            ).fetchone()
+        return None if row is None or row[0] is None else row[0]

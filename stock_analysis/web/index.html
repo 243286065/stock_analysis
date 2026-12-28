@@ -34,6 +34,7 @@
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 500; }
+  td { overflow-wrap: break-word; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
     background: var(--brand-soft); color: var(--brand); }
   .badge.off { background: #f3f4f6; color: var(--muted); }
@@ -49,7 +50,7 @@
   .row label { font-size: 13px; color: var(--muted); }
   select, input { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; background: var(--card); }
   .muted { color: var(--muted); font-size: 12px; }
-  .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; }
+  .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; word-break: break-all; }
   .up { color: var(--brand); font-weight: 600; }
   .down { color: var(--danger); font-weight: 600; }
   .flash { padding: 10px 14px; border-radius: 6px; margin-top: 10px; font-size: 13px; display: none; }
@@ -82,6 +83,7 @@
       <div><span class="muted">股票池</span> <strong id="st_symbols">0</strong> 只</div>
       <div><span class="muted">最近预测</span> <strong id="st_pred">-</strong></div>
       <div><span class="muted">最近回填</span> <strong id="st_backfill">-</strong></div>
+      <div><span class="muted">周期预测</span> <strong id="st_sched">-</strong></div>
     </div>
 
     <div class="grid" id="kpis"></div>
@@ -108,7 +110,7 @@
     <div class="card">
       <h2>预测准确率</h2>
       <table>
-        <thead><tr><th>代码</th><th>样本</th><th>高点覆盖</th><th>低点覆盖</th><th>高MAPE</th><th>方向</th><th>超额收益</th></tr></thead>
+        <thead><tr><th>股票</th><th>样本</th><th>高点覆盖</th><th>低点覆盖</th><th>高MAPE</th><th>方向</th><th>超额收益</th></tr></thead>
         <tbody id="accuracy"></tbody>
       </table>
     </div>
@@ -116,7 +118,7 @@
     <div class="card">
       <h2>最近预测</h2>
       <table>
-        <thead><tr><th>代码</th><th>目标日</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>模型</th></tr></thead>
+        <thead><tr><th>股票</th><th>目标日</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>模型</th></tr></thead>
         <tbody id="predictions"></tbody>
       </table>
       <button id="pred_more" class="sm" style="display:none; margin-top:10px" onclick="loadPredictions(true)">加载更多</button>
@@ -193,6 +195,21 @@
       </table>
     </div>
 
+    <div class="card">
+      <h2>定时调度</h2>
+      <div class="row" style="margin-bottom:12px">
+        <span class="badge off" id="sched_status">已停止</span>
+        <button class="primary" id="sched_start_btn" onclick="startScheduler()">启动周期预测</button>
+        <button class="danger" id="sched_stop_btn" onclick="stopScheduler()" style="display:none">停止</button>
+      </div>
+      <div class="muted" style="margin-bottom:8px">启动后按各市场时区（工作日）自动执行：收盘后初版 → 回填评估 → 开盘前刷新 → 盘前校准。</div>
+      <div class="flash" id="flash_sched"></div>
+      <table>
+        <thead><tr><th>任务</th><th>下次运行</th></tr></thead>
+        <tbody id="sched_jobs"></tbody>
+      </table>
+    </div>
+
     <div class="card" id="user-card" style="display:none">
       <h2>用户管理</h2>
       <div class="row" style="margin-bottom:12px">
@@ -223,6 +240,16 @@ if (!TOKEN) location.href = '/login';
 const $ = (s) => document.querySelector(s);
 let me = null;
 let predOffset = 0, logOffset = 0;
+const symbolNames = {};
+const stageNames = { overnight: '隔夜初版', refresh: '开盘前刷新', calibrated: '盘前校准' };
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function stockLabel(symbol) {
+  const n = symbolNames[symbol];
+  return n ? `${esc(n)} (${esc(symbol)})` : esc(symbol);
+}
+function stageLabel(s) { return esc(stageNames[s] || s); }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function fmt(v, d=2) { return (v == null) ? '-' : Number(v).toFixed(d); }
@@ -265,10 +292,11 @@ async function init() {
 }
 
 async function refreshAll() {
-  await Promise.all([loadOverview(), loadPredictions(), loadAccuracy()]);
+  await loadOverview();  // 先填充股票名映射，再渲染预测
+  await Promise.all([loadPredictions(), loadAccuracy(), loadScheduler()]);
 }
 async function refreshSettings() {
-  await Promise.all([loadOverview(), loadRunLogs(), loadUsers()]);
+  await Promise.all([loadOverview(), loadRunLogs(), loadUsers(), loadScheduler()]);
 }
 
 async function loadOverview() {
@@ -278,7 +306,7 @@ async function loadOverview() {
   } catch(e) { flash(e.message, false); }
 }
 function kpi(label, v, sub) {
-  return `<div class="card" style="margin:0"><p class="kpi">${label}</p><p class="kpi v">${v} <small>${sub}</small></p></div>`;
+  return `<div class="card" style="margin:0"><p class="kpi">${esc(label)}</p><p class="kpi v">${esc(v)} <small>${esc(sub)}</small></p></div>`;
 }
 function renderKpis(o) {
   const mc = o.cache.model_cache, bc = o.cache.bars_cache;
@@ -295,11 +323,11 @@ function renderKpis(o) {
 }
 function renderModels(models) {
   $('#models').innerHTML = models.map(m => `
-    <tr><td class="mono">${m.name}</td><td>${m.provider}</td><td class="mono">${m.config_hash}</td>
+    <tr><td class="mono">${esc(m.name)}</td><td>${esc(m.provider)}</td><td class="mono">${esc(m.config_hash)}</td>
     <td>${m.active ? '<span class="badge">使用中</span>' : '<span class="badge off">未使用</span>'}</td>
     <td>
-      ${m.active ? '' : `<button class="sm" onclick="activateModel('${m.name}')">激活</button>`}
-      ${m.provider === 'stat' ? '' : `<button class="sm danger" onclick="removeModel('${m.name}')">删除</button>`}
+      ${m.active ? '' : `<button class="sm" data-act="activateModel" data-arg="${esc(m.name)}">激活</button>`}
+      ${m.provider === 'stat' ? '' : `<button class="sm danger" data-act="removeModel" data-arg="${esc(m.name)}">删除</button>`}
     </td></tr>`).join('');
 }
 function renderCache(cache) {
@@ -308,13 +336,14 @@ function renderCache(cache) {
   $('#cache').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('');
 }
 function renderSymbols(symbols) {
+  symbols.forEach(s => { symbolNames[s.symbol] = s.name || ''; });
   $('#p_symbol').innerHTML = symbols.map(s =>
-    `<option value="${s.symbol}">${s.symbol}（${s.name || s.market}）</option>`).join('');
+    `<option value="${esc(s.symbol)}">${esc(s.symbol)}（${esc(s.name || s.market)}）</option>`).join('');
   $('#symbol_list').innerHTML = symbols.map(s =>
-    `<tr><td class="mono">${s.symbol}</td><td>${s.market}</td><td>${s.name || '-'}</td>
+    `<tr><td class="mono">${esc(s.symbol)}</td><td>${esc(s.market)}</td><td>${esc(s.name || '-')}</td>
      <td>
-       <button class="sm" onclick="viewStock('${s.symbol}')">查看</button>
-       <button class="sm danger" onclick="removeSymbol('${s.symbol}')">移除</button>
+       <button class="sm" data-act="viewStock" data-arg="${esc(s.symbol)}">查看</button>
+       <button class="sm danger" data-act="removeSymbol" data-arg="${esc(s.symbol)}">移除</button>
      </td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">暂无股票</td></tr>';
 }
@@ -368,11 +397,11 @@ async function viewStock(symbol) {
     $('#detail_title').textContent = '股票详情 · ' + d.symbol + (d.name ? '（' + d.name + '）' : '') + ' · ' + d.market;
     $('#stock_chart').innerHTML = renderChart(d.bars);
     $('#stock_preds').innerHTML = d.predictions.map(p => `
-      <tr><td>${p.target_date}</td><td>${p.stage}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
-      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${p.model.name}</td></tr>`
+      <tr><td>${esc(p.target_date)}</td><td>${stageLabel(p.stage)}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
+      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${esc(p.model.name)}</td></tr>`
     ).join('') || '<tr><td colspan="7" class="muted">暂无预测记录</td></tr>';
   } catch(e) {
-    $('#stock_chart').innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+    $('#stock_chart').innerHTML = '<div class="muted">加载失败：' + esc(e.message) + '</div>';
   }
 }
 
@@ -381,9 +410,9 @@ async function loadPredictions(append = false) {
     if (!append) predOffset = 0;
     const list = await api('/api/predictions?limit=50&offset=' + predOffset);
     const html = list.map(p => `
-      <tr><td class="mono">${p.symbol}</td><td>${p.target_date}</td><td>${p.stage}</td>
+      <tr><td>${stockLabel(p.symbol)}</td><td>${esc(p.target_date)}</td><td>${stageLabel(p.stage)}</td>
       <td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
-      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${p.model.name}</td></tr>`
+      <td>${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td><td class="mono">${esc(p.model.name)}</td></tr>`
     ).join('');
     if (append) $('#predictions').insertAdjacentHTML('beforeend', html);
     else $('#predictions').innerHTML = html || '<tr><td colspan="8" class="muted">暂无预测记录</td></tr>';
@@ -396,7 +425,7 @@ async function loadAccuracy() {
   try {
     const r = await api('/api/accuracy');
     $('#accuracy').innerHTML = r.summary.map(s => { const m = s.metrics; return `
-      <tr><td class="mono">${s.symbol}</td><td>${m.samples}</td>
+      <tr><td>${stockLabel(s.symbol)}</td><td>${m.samples}</td>
       <td>${pct(m.high_coverage)}</td><td>${pct(m.low_coverage)}</td>
       <td>${pct(m.high_mape)}</td><td>${pct(m.direction_accuracy)}</td>
       <td>${pct(m.strategy_return - m.benchmark_return, 2)}</td></tr>`;
@@ -409,13 +438,13 @@ async function loadUsers() {
   try {
     const users = await api('/api/users');
     $('#users').innerHTML = users.map(u => `
-      <tr><td class="mono">${u.username}</td>
+      <tr><td class="mono">${esc(u.username)}</td>
       <td>${u.role === 'admin' ? '<span class="badge">admin</span>' : 'user'}</td>
       <td>${u.is_active ? '<span class="badge">启用</span>' : '<span class="badge warn">禁用</span>'}</td>
-      <td>${(u.created_at||'').slice(0,16)}</td>
+      <td>${esc((u.created_at||'').slice(0,16))}</td>
       <td>
-        <button class="sm" onclick="toggleUser('${u.username}')">${u.is_active ? '禁用' : '启用'}</button>
-        <button class="sm danger" onclick="deleteUser('${u.username}')">删除</button>
+        <button class="sm" data-act="toggleUser" data-arg="${esc(u.username)}">${u.is_active ? '禁用' : '启用'}</button>
+        <button class="sm danger" data-act="deleteUser" data-arg="${esc(u.username)}">删除</button>
       </td></tr>`).join('');
   } catch(e) {}
 }
@@ -425,14 +454,36 @@ async function loadRunLogs(append = false) {
     if (!append) logOffset = 0;
     const logs = await api('/api/run-logs?limit=100&offset=' + logOffset);
     const html = logs.map(l => `
-      <tr><td class="mono">${(l.created_at||'').slice(0,19).replace('T',' ')}</td>
-      <td>${l.kind}</td><td>${l.detail}</td><td>${l.username || '-'}</td></tr>`
+      <tr><td class="mono">${esc((l.created_at||'').slice(0,19).replace('T',' '))}</td>
+      <td>${esc(l.kind)}</td><td>${esc(l.detail)}</td><td>${esc(l.username || '-')}</td></tr>`
     ).join('');
     if (append) $('#run_logs').insertAdjacentHTML('beforeend', html);
     else $('#run_logs').innerHTML = html || '<tr><td colspan="4" class="muted">暂无日志</td></tr>';
     $('#log_more').style.display = logs.length === 100 ? '' : 'none';
     logOffset += logs.length;
   } catch(e) {}
+}
+
+async function loadScheduler() {
+  try {
+    const s = await api('/api/scheduler');
+    $('#st_sched').textContent = s.running ? '运行中' : '已停止';
+    $('#sched_status').textContent = s.running ? '运行中' : '已停止';
+    $('#sched_status').className = 'badge ' + (s.running ? '' : 'off');
+    $('#sched_start_btn').style.display = s.running ? 'none' : '';
+    $('#sched_stop_btn').style.display = s.running ? '' : 'none';
+    $('#sched_jobs').innerHTML = s.jobs.map(j => `
+      <tr><td>${esc(j.name)}</td><td class="mono">${j.next_run ? esc(new Date(j.next_run).toLocaleString()) : '-'}</td></tr>`
+    ).join('') || '<tr><td colspan="2" class="muted">未运行，启动后显示任务</td></tr>';
+  } catch(e) { flash(e.message, false, '#flash_sched'); }
+}
+async function startScheduler() {
+  try { await post('/api/scheduler/start', {}); flash('已启动周期预测', true, '#flash_sched'); await loadScheduler(); }
+  catch(e) { flash(e.message, false, '#flash_sched'); }
+}
+async function stopScheduler() {
+  try { await post('/api/scheduler/stop', {}); flash('已停止周期预测', true, '#flash_sched'); await loadScheduler(); }
+  catch(e) { flash(e.message, false, '#flash_sched'); }
 }
 
 async function activateModel(name) {
@@ -496,8 +547,8 @@ async function runPredict() {
       const preds = task.result || [];
       flash('预测完成，共 ' + preds.length + ' 条。', true);
       $('#predict_result').innerHTML = `<table>
-        <thead><tr><th>代码</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>信号</th></tr></thead><tbody>` +
-        preds.map(p => `<tr><td class="mono">${p.symbol}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
+        <thead><tr><th>股票</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>信号</th></tr></thead><tbody>` +
+        preds.map(p => `<tr><td>${stockLabel(p.symbol)}</td><td>${stageLabel(p.stage)}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
           <td class="${p.up_probability >= 0.5 ? 'up' : 'down'}">${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td>
           <td>${p.position.ratio >= 0.2 ? '买入' : (p.up_probability >= 0.5 ? '关注' : '观望')}</td></tr>`).join('') + '</tbody></table>';
       await Promise.all([loadPredictions(), loadOverview()]);
@@ -526,6 +577,13 @@ async function deleteUser(username) {
 
 document.querySelectorAll('nav button').forEach(b => {
   b.onclick = () => { switchTab(b.dataset.tab); if (b.dataset.tab === 'settings') refreshSettings(); };
+});
+// 行内按钮统一用 data-act 委托，避免内联 onclick 拼接用户输入造成注入
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const fn = { activateModel, removeModel, viewStock, removeSymbol, toggleUser, deleteUser }[btn.dataset.act];
+  if (fn) fn(btn.dataset.arg);
 });
 init();
 </script>
