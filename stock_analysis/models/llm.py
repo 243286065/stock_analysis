@@ -76,9 +76,10 @@ class LLMProvider(ModelProvider):
             content = self._call_api(ctx)
             verdict = self._parse(content, ctx)
         except Exception as exc:  # 网络、超时、解析失败都退回基线
+            detail = str(exc).strip() or type(exc).__name__
             return ModelVerdict(
                 up_probability=ctx.stat_up_probability,
-                reason=f"模型调用失败，退回统计基线：{type(exc).__name__}",
+                reason=f"模型调用失败，退回统计基线：{detail[:80]}",
             )
 
         if self._store is not None:
@@ -156,9 +157,15 @@ class LLMProvider(ModelProvider):
         return os.environ.get(env_name) or None
 
     def _call_api(self, ctx: ModelContext) -> str:
+        api_key = self._resolve_api_key()
+        # 本地 Ollama 无需 key；其它远端模型缺 key 时立即失败，避免空等网络超时
+        if not api_key and self.config.provider != "ollama":
+            raise RuntimeError(
+                f"未配置 API Key（模型 {self.config.name}），请在设置页填写"
+            )
+
         url = self.config.base_url.rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
-        api_key = self._resolve_api_key()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 

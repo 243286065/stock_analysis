@@ -1,7 +1,7 @@
 database:
   path: data/stock_analysis.db
 models_file: config/models.yaml
-active_model: deepseek
+active_model: stat-baseline
 symbols:
 - symbol: '600519'
   market: CN

@@ -11,24 +11,34 @@ from datetime import datetime, timedelta, timezone
 
 SESSION_TTL_HOURS = 24 * 7  # 会话有效期 7 天
 
+# 密码哈希迭代次数；LEGACY 用于兼容加固前注册的旧账号
+PBKDF2_ITERATIONS = 600_000
+LEGACY_PBKDF2_ITERATIONS = 100_000
+
 
 class AuthError(Exception):
     """认证失败（凭据错误、用户名冲突等）。"""
+
+
+def _digest(password: str, salt: str, iterations: int) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations
+    ).hex()
 
 
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     """返回 (hash, salt)；salt 为 None 时生成新盐。"""
     if salt is None:
         salt = secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt), 600_000
-    ).hex()
-    return digest, salt
+    return _digest(password, salt, PBKDF2_ITERATIONS), salt
 
 
 def verify_password(password: str, salt: str, expected_hash: str) -> bool:
-    digest, _ = hash_password(password, salt)
-    return secrets.compare_digest(digest, expected_hash)
+    """校验密码；同时兼容旧迭代次数的历史哈希，避免升级后旧账号无法登录。"""
+    for iterations in (PBKDF2_ITERATIONS, LEGACY_PBKDF2_ITERATIONS):
+        if secrets.compare_digest(_digest(password, salt, iterations), expected_hash):
+            return True
+    return False
 
 
 def _utc_now() -> datetime:

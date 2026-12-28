@@ -35,8 +35,8 @@ models:
   prompt_version: v2
 - provider: custom
   name: deepseek
-  model: deepssek
-  base_url: https://api.openai.com/v1
+  model: deepseek-chat
+  base_url: https://api.deepseek.com
   api_key_env: OPENAI_API_KEY
   temperature: 0.2
   max_tokens: 800

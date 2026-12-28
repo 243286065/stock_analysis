@@ -539,8 +539,11 @@ async function runPredict() {
   try {
     const { task_id } = await post('/api/predict', body);
     let task = { status: 'running' };
+    let waited = 0;
     while (task.status === 'running') {
       await sleep(1200);
+      waited += 1.2;
+      flash('预测进行中…已等待 ' + waited.toFixed(0) + ' 秒（多股票/多阶段需要联网取数，请稍候）', true);
       task = await api('/api/tasks/' + task_id);
     }
     if (task.status === 'done') {
