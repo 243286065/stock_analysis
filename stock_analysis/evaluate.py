@@ -7,8 +7,12 @@
 from __future__ import annotations
 
 from .metrics import compute_metrics
-from .schemas import Market, Prediction
+from .schemas import Market, Prediction, Stage
 from .service import PredictionService
+
+# 同一天可能有多条不同阶段的预测，评估时只保留阶段最晚的一条，
+# 否则超额收益会被重复复利。数值越大代表越靠后、越权威。
+STAGE_RANK = {Stage.OVERNIGHT: 1, Stage.REFRESH: 2, Stage.CALIBRATED: 3}
 
 
 class Evaluator:
@@ -27,6 +31,10 @@ class Evaluator:
         filled 本次回填数，skipped 已回填跳过数，pending 目标日尚无数据数。
         """
         predictions = self._service.store.list_predictions(limit=limit)
+        existing = {
+            (row["symbol"], row["target_date"])
+            for row in self._service.store.list_actuals()
+        }
         filled = 0
         skipped = 0
         pending = 0
@@ -35,7 +43,7 @@ class Evaluator:
                 continue
             if market and pred.market != market:
                 continue
-            if self._service.store.get_actual(pred.symbol, pred.target_date.isoformat()):
+            if (pred.symbol, pred.target_date.isoformat()) in existing:
                 skipped += 1
                 continue
             actual = self._fetch_actual(pred)
@@ -52,6 +60,7 @@ class Evaluator:
                 actual["prev_close"],
             )
             filled += 1
+            existing.add((pred.symbol, pred.target_date.isoformat()))
         return {"filled": filled, "skipped": skipped, "pending": pending}
 
     def _fetch_actual(self, pred: Prediction) -> dict | None:
@@ -87,21 +96,37 @@ class Evaluator:
     ) -> dict:
         """统计已回填预测的准确率。
 
+        同一 (股票, 目标日) 可能落有多条不同阶段的预测，只取阶段最晚的那条参与
+        统计，避免超额收益被重复复利。
+
         返回 {summary, details}：summary 按股票分组给出整体指标，
         details 是逐条预测的命中情况。
         """
         predictions = self._service.store.list_predictions(limit=limit)
-        by_symbol: dict[str, list[dict]] = {}
-        details: list[dict] = []
+        actuals = {
+            (row["symbol"], row["target_date"]): row
+            for row in self._service.store.list_actuals()
+        }
+
+        # 同一 (股票, 目标日) 只保留阶段最晚的一条
+        chosen: dict[tuple[str, str], Prediction] = {}
         for pred in predictions:
             if symbol and pred.symbol != symbol:
                 continue
             if market and pred.market != market:
                 continue
-            actual = self._service.store.get_actual(pred.symbol, pred.target_date.isoformat())
-            if actual is None:
+            if (pred.symbol, pred.target_date.isoformat()) not in actuals:
                 continue
-            by_symbol.setdefault(pred.symbol, []).append(
+            key = (pred.symbol, pred.target_date.isoformat())
+            current = chosen.get(key)
+            if current is None or STAGE_RANK.get(pred.stage, 0) >= STAGE_RANK.get(current.stage, 0):
+                chosen[key] = pred
+
+        by_symbol: dict[str, list[dict]] = {}
+        details: list[dict] = []
+        for (sym, target_date), pred in chosen.items():
+            actual = actuals[(sym, target_date)]
+            by_symbol.setdefault(sym, []).append(
                 {
                     "pred": pred,
                     "high": actual["high"],
@@ -114,12 +139,12 @@ class Evaluator:
 
         summary = []
         for sym, samples in by_symbol.items():
-            market = samples[0]["pred"].market
-            metrics = compute_metrics(sym, market, samples)
+            mkt = samples[0]["pred"].market
+            metrics = compute_metrics(sym, mkt, samples)
             summary.append(
                 {
                     "symbol": sym,
-                    "market": str(market),
+                    "market": str(mkt),
                     "metrics": metrics.model_dump(mode="json"),
                 }
             )
@@ -128,8 +153,8 @@ class Evaluator:
 
     @staticmethod
     def _detail(pred: Prediction, actual: dict) -> dict:
-        high_hit = pred.range.high.low <= actual["high"] <= pred.range.high.high
-        low_hit = pred.range.low.low <= actual["low"] <= pred.range.low.high
+        high_hit = actual["high"] <= pred.range.high.high
+        low_hit = actual["low"] >= pred.range.low.low
         ret = actual["close"] / actual["prev_close"] - 1 if actual["prev_close"] else 0.0
         actual_up = 1 if ret > 0 else 0
         predicted_up = 1 if pred.up_probability > 0.5 else 0

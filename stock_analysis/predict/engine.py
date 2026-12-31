@@ -79,8 +79,9 @@ def build_stat_baseline(
     以对数收益的正态近似为基础：点估计 = 参考价 × exp(漂移 ± z × 日波动率)，
     z 取 coverage 对应的双侧分位数。漂移取动量的一半并限幅，避免趋势外推过度。
 
-    注意这是个对称近似，实际最高价通常高于最低价偏离幅度，
-    真实覆盖率要靠回测校准 band_width 与 coverage。
+    coverage 控制基础宽度（双侧分位数 z 决定区间半宽 z×σ），band_width 是叠加
+    在上界/下界之外的额外肥尾缓冲（单位是波动率的倍数）。命中口径见 metrics：
+    高点 ≤ 上界、低点 ≥ 下界即视为覆盖，因此 coverage 就是名义覆盖率。
     """
     reference = float(reference_price if reference_price else bars["close"].iloc[-1])
     volatility = blended_volatility(bars, model_cfg.vol_window)
@@ -131,11 +132,18 @@ def build_range(
     band_width: float,
     reference: float,
     limit_ratio: float | None,
+    volatility: float,
 ) -> PredictedRange:
-    high_low = clamp_to_limit(high_point * (1 - band_width), reference, limit_ratio)
-    high_high = clamp_to_limit(high_point * (1 + band_width), reference, limit_ratio)
-    low_low = clamp_to_limit(low_point * (1 - band_width), reference, limit_ratio)
-    low_high = clamp_to_limit(low_point * (1 + band_width), reference, limit_ratio)
+    """把点估计扩展成覆盖区间。
+
+    band_width 是波动率的倍数：边界外扩 band_width×volatility，作为肥尾缓冲。
+    高点覆盖看上界（high_high），低点覆盖看下界（low_low）。
+    """
+    band = band_width * volatility
+    high_low = clamp_to_limit(high_point * (1 - band), reference, limit_ratio)
+    high_high = clamp_to_limit(high_point * (1 + band), reference, limit_ratio)
+    low_low = clamp_to_limit(low_point * (1 - band), reference, limit_ratio)
+    low_high = clamp_to_limit(low_point * (1 + band), reference, limit_ratio)
     return PredictedRange(
         high=PriceBand(point=round(high_point, 2), low=round(high_low, 2), high=round(high_high, 2)),
         low=PriceBand(point=round(low_point, 2), low=round(low_low, 2), high=round(low_high, 2)),

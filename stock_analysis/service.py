@@ -132,7 +132,8 @@ class PredictionService:
         low_point, _ = apply_adjust(baseline.low_point, verdict.low_adjust, max_adjust)
 
         predicted_range = build_range(
-            high_point, low_point, pred_cfg.band_width, reference, limit
+            high_point, low_point, pred_cfg.band_width, reference, limit,
+            baseline.volatility,
         )
 
         reason = "；".join(baseline.notes)
@@ -196,6 +197,7 @@ class PredictionService:
         model_name: str | None = None,
         persist: bool = True,
         max_workers: int = 4,
+        as_of: date | None = None,
     ) -> list[Prediction]:
         """对股票池内（可指定市场）的所有标的并发预测，保持输入顺序。"""
         symbols = [
@@ -206,10 +208,18 @@ class PredictionService:
         if not symbols:
             return []
         if len(symbols) == 1:
-            return [self.predict(symbols[0], target_date, stage, model_name=model_name, persist=persist)]
+            return [
+                self.predict(
+                    symbols[0], target_date, stage,
+                    as_of=as_of, model_name=model_name, persist=persist,
+                )
+            ]
 
         def _run(item: SymbolConfig) -> Prediction:
-            return self.predict(item, target_date, stage, model_name=model_name, persist=persist)
+            return self.predict(
+                item, target_date, stage,
+                as_of=as_of, model_name=model_name, persist=persist,
+            )
 
         workers = min(max_workers, len(symbols))
         with ThreadPoolExecutor(max_workers=workers) as executor:

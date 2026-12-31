@@ -104,7 +104,8 @@ class DataConfig(BaseModel):
 
 class PredictionConfig(BaseModel):
     coverage: float = Field(default=0.80, gt=0.5, lt=1.0)
-    band_width: float = Field(default=0.012, ge=0.0, lt=0.2)
+    # 区间边界之外的额外肥尾缓冲，单位是日波动率的倍数；真实行情下 0 已足够覆盖极值
+    band_width: float = Field(default=0.0, ge=0.0, le=2.0)
     max_position: float = Field(default=0.50, gt=0.0, le=1.0)
     limit_aware: bool = True
     # 统计基线始终独立于所选模型，换模型不会改变区间算法

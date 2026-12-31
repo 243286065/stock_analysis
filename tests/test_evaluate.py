@@ -72,6 +72,7 @@ def test_accuracy_filter_by_market(service):
     evaluator = Evaluator(service)
     report = evaluator.accuracy(market=Market.CN)
     assert len(report["summary"]) == 1
+    assert report["summary"][0]["market"] == "CN"
     # 尚无美股预测，过滤 US 应返回空
     assert len(evaluator.accuracy(market=Market.US)["summary"]) == 0
 
@@ -92,3 +93,21 @@ def test_accuracy_metrics_field_complete(service):
         "benchmark_return",
     ):
         assert key in m
+
+
+def test_same_day_stages_counted_once(service):
+    """同一天三个阶段只算一条样本，且以阶段最晚的那条为准。"""
+    target = date(2026, 12, 24)
+    symbol_cfg = service.settings.find_symbol("600519")
+    as_of = service.provider_for(symbol_cfg.market).calendar.previous_trade_date(target)
+    for stage in (Stage.OVERNIGHT, Stage.REFRESH, Stage.CALIBRATED):
+        service.predict(symbol_cfg, target, stage, as_of=as_of, persist=True)
+
+    Evaluator(service).backfill()
+    report = Evaluator(service).accuracy(symbol="600519")
+
+    metrics = report["summary"][0]["metrics"]
+    assert metrics["samples"] == 2  # 12-24 与 12-25 各一条
+    day_details = [d for d in report["details"] if d["target_date"] == "2026-12-24"]
+    assert len(day_details) == 1
+    assert day_details[0]["stage"] == "calibrated"

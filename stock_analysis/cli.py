@@ -82,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--symbol", help="只统计某只股票")
     e.add_argument("--no-backfill", action="store_true", help="跳过回填，只用已有实际值")
 
+    sub.add_parser("report", help="生成每周预测准确率评估报告并留档")
+
     return parser
 
 
@@ -199,7 +201,8 @@ def cmd_cache(args, service: PredictionService) -> int:
         removed = store.purge_expired()
         print(
             f"已清理过期缓存：模型推理 {removed['model_cache']} 条，"
-            f"行情 {removed['bars_cache']} 条。"
+            f"行情 {removed['bars_cache']} 条，"
+            f"运行日志 {removed['run_logs']} 条。"
         )
         return 0
     return 1
@@ -222,6 +225,9 @@ def cmd_web(args, service: PredictionService) -> int:
 
 
 # ---------- Web 服务的 PID 文件与进程控制 ----------
+
+# 后台启动后等待多久再确认子进程是否存活
+_DAEMON_STARTUP_WAIT = 2.5
 
 
 def _pid_file() -> Path:
@@ -412,12 +418,29 @@ def _run_web_daemon(args) -> int:
             **popen_kwargs,
         )
 
+    # 子进程可能因为端口占用、配置错误等原因立刻退出，等一会儿确认它还活着再报成功
+    time.sleep(_DAEMON_STARTUP_WAIT)
+    code = proc.poll()
+    if code is not None:
+        print(f"Web 服务启动失败（子进程退出码 {code}）。日志末尾：")
+        _print_log_tail(log_path)
+        return 1
+
     _write_pid(proc.pid, args.host, args.port)
     print(f"Web 服务已在后台启动（PID {proc.pid}）。")
     print(f"访问地址：http://{args.host}:{args.port}")
     print(f"日志文件：{log_path}")
     print("停止服务：python -m stock_analysis.cli web --stop")
     return 0
+
+
+def _print_log_tail(log_path: Path, lines: int = 15) -> None:
+    try:
+        content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in content[-lines:]:
+        print(f"  | {line}")
 
 
 def cmd_evaluate(args, service: PredictionService) -> int:
@@ -461,6 +484,16 @@ def cmd_evaluate(args, service: PredictionService) -> int:
     return 0
 
 
+def cmd_report(args, service: PredictionService) -> int:
+    from .report.weekly import build_report, render, save_snapshot
+
+    report = build_report(service)
+    print(render(service, report))
+    path = save_snapshot(service, report)
+    print(f"评估报告已写入 {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -475,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
         "cache": cmd_cache,
         "web": cmd_web,
         "evaluate": cmd_evaluate,
+        "report": cmd_report,
     }
     return handlers[args.command](args, service)
 

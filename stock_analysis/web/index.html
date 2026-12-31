@@ -82,9 +82,9 @@
 
 <div class="wrap">
   <nav>
-    <button class="active" data-tab="watch" onclick="switchTab('watch')">观测</button>
-    <button data-tab="review" onclick="switchTab('review')">复盘</button>
-    <button data-tab="settings" onclick="switchTab('settings')">设置</button>
+    <button class="active" data-tab="watch">观测</button>
+    <button data-tab="review">复盘</button>
+    <button data-tab="settings">设置</button>
   </nav>
 
   <!-- 观测 -->
@@ -289,7 +289,7 @@ function stageLabel(s) { return esc(stageNames[s] || s); }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function fmt(v, d=2) { return (v == null) ? '-' : Number(v).toFixed(d); }
-function pct(v) { return (v == null) ? '-' : (Number(v)*100).toFixed(1) + '%'; }
+function pct(v, d = 1) { return (v == null) ? '-' : (Number(v)*100).toFixed(d) + '%'; }
 function pctSigned(v) {
   if (v == null) return '-';
   const n = Number(v);
@@ -351,13 +351,17 @@ function kpi(label, v, sub) {
 }
 function renderKpis(o) {
   const mc = o.cache.model_cache, bc = o.cache.bars_cache;
+  const src = o.data_sources || {};
+  const sourceLabel = src.CN || src.US
+    ? `${o.data_provider}（A股 ${src.CN || '-'} / 美股 ${src.US || '-'}）`
+    : o.data_provider;
   $('#kpis').innerHTML = [
-    kpi('当前模型', o.active_model, ''), kpi('数据源', o.data_provider, ''),
+    kpi('当前模型', o.active_model, ''), kpi('数据源', sourceLabel, ''),
     kpi('推理缓存', mc.total, '有效 ' + mc.active), kpi('行情缓存', bc.total, '有效 ' + bc.active),
     kpi('预测留档', o.cache.predictions, ''),
   ].join('');
   $('#st_model').textContent = o.active_model;
-  $('#st_source').textContent = o.data_provider;
+  $('#st_source').textContent = sourceLabel;
   $('#st_symbols').textContent = o.symbols_count;
   $('#st_pred').textContent = o.last_prediction_at || '-';
   $('#st_backfill').textContent = (o.last_backfill_at || '-').slice(0, 19).replace('T', ' ');
@@ -449,6 +453,11 @@ function chartModel(bars, predictions, details) {
 
   const values = bars.map(b => b.close);
   Object.values(predMap).forEach(p => { values.push(p.high, p.low); });
+  // 实际高低点也要纳入取值范围，否则未命中日期的实际值会落在画面之外
+  Object.values(actualMap).forEach(a => {
+    if (a.actual_high != null) values.push(a.actual_high);
+    if (a.actual_low != null) values.push(a.actual_low);
+  });
   const min = Math.min(...values), max = Math.max(...values);
   const range = max - min || 1;
   const n = allDates.length;
@@ -821,18 +830,21 @@ async function runPredict() {
     const { task_id } = await post('/api/predict', body);
     let task = { status: 'running' };
     let waited = 0;
-    while (task.status === 'running') {
+    // 上限 10 分钟：任务卡住时不再无限轮询，但后端任务仍会继续跑完并留档
+    while (task.status === 'running' && waited < 600) {
       await sleep(1200);
       waited += 1.2;
       flash('预测进行中…已等待 ' + waited.toFixed(0) + ' 秒（多股票/多阶段需要联网取数，请稍候）', true);
       task = await api('/api/tasks/' + task_id);
     }
-    if (task.status === 'done') {
+    if (task.status === 'running') {
+      flash('等待超过 10 分钟仍未返回，任务 ' + task_id + ' 仍在后台运行，可稍后刷新查看结果。', false);
+    } else if (task.status === 'done') {
       const preds = task.result || [];
       flash('预测完成，共 ' + preds.length + ' 条。', true);
       $('#predict_result').innerHTML = `<table>
-        <thead><tr><th>股票</th><th>阶段</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>信号</th></tr></thead><tbody>` +
-        preds.map(p => `<tr><td>${stockLabel(p.symbol)}</td><td>${stageLabel(p.stage)}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
+        <thead><tr><th>股票</th><th>阶段</th><th>目标日</th><th>高点</th><th>低点</th><th>概率</th><th>仓位</th><th>信号</th></tr></thead><tbody>` +
+        preds.map(p => `<tr><td>${stockLabel(p.symbol)}</td><td>${stageLabel(p.stage)}</td><td>${esc(p.target_date)}</td><td>${fmt(p.range.high.point)}</td><td>${fmt(p.range.low.point)}</td>
           <td class="${p.up_probability >= 0.5 ? 'up' : 'down'}">${pct(p.up_probability)}</td><td>${pct(p.position.ratio, 0)}</td>
           <td>${p.position.ratio >= 0.2 ? '买入' : (p.up_probability >= 0.5 ? '关注' : '观望')}</td></tr>`).join('') + '</tbody></table>';
       await Promise.all([loadPredictions(), loadOverview()]);

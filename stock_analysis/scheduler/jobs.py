@@ -105,9 +105,34 @@ def run_backfill(service: PredictionService, market: Market) -> dict:
         return {}
 
 
+def run_weekly_report(service: PredictionService) -> None:
+    """汇总本周已回填预测的准确率，对比上次快照并留档。"""
+    from ..report.weekly import build_report, render, save_snapshot
+
+    try:
+        report = build_report(service)
+        text = render(service, report)
+        path = save_snapshot(service, report)
+        print(text)
+        print(f"评估报告已写入 {path}")
+        service.store.log_run("weekly_report", f"symbols={len(report['summary'])}")
+    except Exception as exc:  # noqa: BLE001
+        msg = f"{type(exc).__name__}: {exc}"
+        service.store.log_run("job_error", f"weekly_report: {msg}")
+        print(f"[weekly_report] 失败：{msg}")
+
+
 def register_jobs(scheduler, service: PredictionService) -> None:
-    """把每个市场三个时点的任务注册到调度器上。"""
+    """把每个市场三个时点的任务注册到调度器上。
+
+    misfire_grace_time 放宽到 1 小时：机器休眠或重启导致的错过不会被静默丢弃；
+    coalesce 保证堆积的多次 misfire 只补跑一次；max_instances=1 防止任务叠跑。
+    """
     from apscheduler.triggers.cron import CronTrigger
+
+    job_kwargs = dict(
+        misfire_grace_time=3600, coalesce=True, max_instances=1, replace_existing=True
+    )
 
     table = {
         Market.CN: {
@@ -130,7 +155,7 @@ def register_jobs(scheduler, service: PredictionService) -> None:
                 args=[service, market, stage],
                 id=f"{market.value}-{stage.value}",
                 name=f"{market.value} {stage.value}",
-                replace_existing=True,
+                **job_kwargs,
             )
 
     # 收盘后回填 + 评估：紧跟 overnight 之后，此时当日实际高低点已落数据源
@@ -145,5 +170,17 @@ def register_jobs(scheduler, service: PredictionService) -> None:
             args=[service, market],
             id=f"{market.value}-backfill",
             name=f"{market.value} backfill",
-            replace_existing=True,
+            **job_kwargs,
         )
+
+    # 每周评估报告：周一早间汇总本周准确率并留档趋势（见 report/weekly.py）
+    scheduler.add_job(
+        run_weekly_report,
+        CronTrigger(
+            day_of_week="mon", hour=7, minute=0, timezone=MARKET_TIMEZONES[Market.CN]
+        ),
+        args=[service],
+        id="weekly-report",
+        name="weekly accuracy report",
+        **job_kwargs,
+    )

@@ -108,7 +108,12 @@ CREATE INDEX IF NOT EXISTS idx_bars_cache_expiry ON bars_cache(expires_at);
 CREATE INDEX IF NOT EXISTS idx_predictions_target ON predictions(target_date, stage);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_run_logs_created ON run_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_run_logs_kind_created ON run_logs(kind, created_at);
 """
+
+
+# 运行日志保留天数，purge 时按此裁剪
+RUN_LOG_RETENTION_DAYS = 90
 
 
 def _utc_now() -> datetime:
@@ -433,6 +438,7 @@ class Store:
 
     def purge_expired(self) -> dict[str, int]:
         now = _iso(_utc_now())
+        logs_cutoff = _iso(_utc_now() - timedelta(days=RUN_LOG_RETENTION_DAYS))
         with self._conn() as conn:
             model_removed = conn.execute(
                 "DELETE FROM model_cache WHERE expires_at IS NOT NULL AND expires_at < ?",
@@ -442,7 +448,14 @@ class Store:
                 "DELETE FROM bars_cache WHERE expires_at IS NOT NULL AND expires_at < ?",
                 (now,),
             ).rowcount
-        return {"model_cache": model_removed, "bars_cache": bars_removed}
+            logs_removed = conn.execute(
+                "DELETE FROM run_logs WHERE created_at < ?", (logs_cutoff,)
+            ).rowcount
+        return {
+            "model_cache": model_removed,
+            "bars_cache": bars_removed,
+            "run_logs": logs_removed,
+        }
 
     # ---------- 用户与会话 ----------
 

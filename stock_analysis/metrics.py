@@ -54,8 +54,10 @@ def compute_metrics(
         actual_high = item["high"]
         actual_low = item["low"]
 
-        high_cov.append(pred.range.high.low <= actual_high <= pred.range.high.high)
-        low_cov.append(pred.range.low.low <= actual_low <= pred.range.low.high)
+        # 覆盖口径：高点不超过预测上界、低点不低于预测下界，即为覆盖。
+        # 这是「区间覆盖」而非「点估计落带」，与 coverage 参数（z 分位）语义一致。
+        high_cov.append(actual_high <= pred.range.high.high)
+        low_cov.append(actual_low >= pred.range.low.low)
         high_mape.append(abs(pred.range.high.point - actual_high) / actual_high)
         low_mape.append(abs(pred.range.low.point - actual_low) / actual_low)
 

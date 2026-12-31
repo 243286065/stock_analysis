@@ -12,7 +12,7 @@ import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -34,8 +34,20 @@ from .service import PredictionService
 _INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 _LOGIN_PATH = Path(__file__).parent / "web" / "login.html"
 
+# 复盘图展示的 K 线根数，与预测服务取数口径一致以复用行情缓存
+_REVIEW_BAR_COUNT = 30
+
+# auto 模式下依赖缺失会静默退回 mock，把实际生效的数据源暴露给用户
+_PROVIDER_LABELS = {
+    "CnProvider": "akshare",
+    "UsProvider": "yfinance",
+    "MockProvider": "mock 合成",
+}
+
 # 后台预测任务：{task_id: {status, result, error}}
+# 只保留最近 _TASKS_MAX 条，结果里带完整预测对象，不设上限会一直涨内存
 _TASKS: dict[str, dict] = {}
+_TASKS_MAX = 64
 _TASKS_LOCK = threading.Lock()
 _EXECUTOR = ThreadPoolExecutor(max_workers=2)
 
@@ -43,6 +55,9 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2)
 def _set_task(task_id: str, status: str, result=None, error=None) -> None:
     with _TASKS_LOCK:
         _TASKS[task_id] = {"status": status, "result": result, "error": error}
+        while len(_TASKS) > _TASKS_MAX:
+            # dict 保序，弹出最早写入的那条
+            _TASKS.pop(next(iter(_TASKS)))
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -271,19 +286,26 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ---------- 数据组装 ----------
 
+    def _model_list(self) -> list:
+        active = self.service.registry.active_name
+        return [
+            {**entry, "active": entry["name"] == active}
+            for entry in self.service.registry.describe()
+        ]
+
     def _overview(self) -> dict:
         s = self.service
         active = s.registry.active_name
-        models = []
-        for entry in s.registry.describe():
-            entry["active"] = entry["name"] == active
-            models.append(entry)
         preds = s.store.list_predictions(limit=1)
         last_backfill = s.store.last_log_time("backfill")
         return {
             "active_model": active,
             "data_provider": s.settings.data.provider,
-            "models": models,
+            "data_sources": {
+                m.value: _PROVIDER_LABELS.get(type(p).__name__, type(p).__name__)
+                for m, p in s.providers.items()
+            },
+            "models": self._model_list(),
             "cache": s.store.cache_stats(),
             "symbols": [m.model_dump(mode="json") for m in s.settings.symbols],
             "symbols_count": len(s.settings.symbols),
@@ -297,10 +319,6 @@ class _Handler(BaseHTTPRequestHandler):
             for p in self.service.store.list_predictions(limit=limit, offset=offset)
         ]
 
-    def _default_target(self, market: Market | None) -> date:
-        calendar = self.service.provider_for(market or Market.CN).calendar
-        return calendar.next_trade_date(date.today())
-
     def _accuracy(self) -> dict:
         from .evaluate import Evaluator
 
@@ -312,10 +330,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         cfg = self.service.settings.find_symbol(symbol)
         provider = self.service.provider_for(cfg.market)
-        end = date.today()
-        start = end - timedelta(days=90)
         try:
-            bars = provider.daily_bars(symbol, start, end).tail(30)
+            bars = provider.recent_bars(symbol, date.today(), count=_REVIEW_BAR_COUNT)
             bars_json = [
                 {
                     "date": str(row["date"]),
@@ -381,7 +397,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send_json(self._overview())
             elif path == "/api/models":
                 if self._require_auth():
-                    self._send_json(self._overview()["models"])
+                    self._send_json(self._model_list())
             elif path == "/api/scheduler":
                 if self._require_auth():
                     self._send_json(_scheduler_status())
@@ -608,9 +624,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json({"task_id": task_id})
 
     def _do_predict(self, body: dict, username: str) -> list:
+        from .scheduler.jobs import resolve_target
+
         market = Market(body["market"]) if body.get("market") else None
         model = body.get("model") or None
-        target = self._default_target(market)
 
         stages_raw = body.get("stages") or [body.get("stage") or "overnight"]
         stages = [Stage(s) for s in stages_raw]
@@ -619,21 +636,34 @@ class _Handler(BaseHTTPRequestHandler):
         if not symbols:
             symbols = [body["symbol"]] if body.get("symbol") else None
 
+        # 目标日与数据截止日按阶段解析，与调度口径一致（见 scheduler.jobs.resolve_target）：
+        # overnight 预测下一个交易日、数据取到今天；refresh/calibrated 预测当天。
+        # 旧实现对所有阶段都用下一交易日且 as_of=target，导致三阶段结果完全一样。
         preds: list = []
         if symbols:
             cfgs = [self.service.settings.find_symbol(s) for s in symbols]
-            for cfg in cfgs:
-                for stage in stages:
+            for stage in stages:
+                for cfg in cfgs:
+                    target, as_of = resolve_target(self.service, cfg.market, stage)
                     preds.append(
-                        self.service.predict(cfg, target, stage, model_name=model)
+                        self.service.predict(
+                            cfg, target, stage, as_of=as_of, model_name=model
+                        )
                     )
         else:
+            markets = [market] if market else [
+                m
+                for m in Market
+                if any(s.market is m for s in self.service.settings.symbols)
+            ]
             for stage in stages:
-                preds.extend(
-                    self.service.predict_pool(
-                        target, stage, market=market, model_name=model
+                for mkt in markets:
+                    target, as_of = resolve_target(self.service, mkt, stage)
+                    preds.extend(
+                        self.service.predict_pool(
+                            target, stage, market=mkt, model_name=model, as_of=as_of
+                        )
                     )
-                )
 
         self.service.store.log_run(
             "predict",

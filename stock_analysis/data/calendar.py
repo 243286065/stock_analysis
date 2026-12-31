@@ -7,6 +7,7 @@ A 股可以通过 akshare 拿到真实节假日表；美股没有稳定的免费
 
 from __future__ import annotations
 
+import bisect
 from datetime import date, timedelta
 from typing import Iterable
 
@@ -55,17 +56,20 @@ class TradeDateCalendar(WeekdayCalendar):
     def __init__(self, trade_dates: Iterable[date]):
         super().__init__()
         self._dates = set(trade_dates)
+        self._sorted = sorted(trade_dates)
 
     def is_trade_date(self, day: date) -> bool:
         return day in self._dates
 
     def trade_dates(self, start: date, end: date) -> list[date]:
-        return sorted(d for d in self._dates if start <= d <= end)
+        lo = bisect.bisect_left(self._sorted, start)
+        hi = bisect.bisect_right(self._sorted, end)
+        return self._sorted[lo:hi]
 
     def next_trade_date(self, day: date) -> date:
-        later = [d for d in self._dates if d > day]
-        return min(later) if later else day + timedelta(days=1)
+        i = bisect.bisect_right(self._sorted, day)
+        return self._sorted[i] if i < len(self._sorted) else day + timedelta(days=1)
 
     def previous_trade_date(self, day: date) -> date:
-        earlier = [d for d in self._dates if d < day]
-        return max(earlier) if earlier else day - timedelta(days=1)
+        i = bisect.bisect_left(self._sorted, day)
+        return self._sorted[i - 1] if i > 0 else day - timedelta(days=1)
