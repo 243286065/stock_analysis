@@ -122,6 +122,40 @@ def run_weekly_report(service: PredictionService) -> None:
         print(f"[weekly_report] 失败：{msg}")
 
 
+def run_param_search(service: PredictionService) -> None:
+    """自动搜索统计基线参数，可选自动应用并生成建议报告。"""
+    from ..report.param_search import render_suggestion, run_search, save_snapshot
+
+    try:
+        result = run_search(service)
+        suggestion = result["suggestion"]
+        applied = False
+        if suggestion["action"] == "change" and service.settings.prediction.auto_apply:
+            from ..optimize import apply_params
+
+            apply_params(
+                service,
+                suggestion["best_coverage"],
+                suggestion["best_band_width"],
+                reason=suggestion["message"],
+            )
+            applied = True
+
+        text = render_suggestion(service, result)
+        path = save_snapshot(service, result)
+        print(text)
+        if applied:
+            print("已按 auto_apply=true 自动应用上述参数（可用 param rollback 回退）。")
+        else:
+            print(f"参数搜索建议已写入 {path}")
+        status = "applied" if applied else suggestion["action"]
+        service.store.log_run("param_search", status)
+    except Exception as exc:  # noqa: BLE001
+        msg = f"{type(exc).__name__}: {exc}"
+        service.store.log_run("job_error", f"param_search: {msg}")
+        print(f"[param_search] 失败：{msg}")
+
+
 def register_jobs(scheduler, service: PredictionService) -> None:
     """把每个市场三个时点的任务注册到调度器上。
 
@@ -182,5 +216,17 @@ def register_jobs(scheduler, service: PredictionService) -> None:
         args=[service],
         id="weekly-report",
         name="weekly accuracy report",
+        **job_kwargs,
+    )
+
+    # 每周参数搜索建议：周一早间在历史数据上搜索参数并给出建议（见 report/param_search.py）
+    scheduler.add_job(
+        run_param_search,
+        CronTrigger(
+            day_of_week="mon", hour=7, minute=30, timezone=MARKET_TIMEZONES[Market.CN]
+        ),
+        args=[service],
+        id="param-search",
+        name="weekly param search",
         **job_kwargs,
     )

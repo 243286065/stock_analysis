@@ -30,6 +30,7 @@ prediction:
   band_width: 0.0
   max_position: 0.5
   limit_aware: true
+  auto_apply: true
 backtest:
   start: '2025-01-01'
   end: '2025-12-31'

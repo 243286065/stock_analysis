@@ -6,4 +6,5 @@ data/*.db-*
 data/reports/
 data/web.log
 data/web.pid
+data/param_history.json
 config/secrets.yaml

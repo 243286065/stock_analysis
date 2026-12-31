@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("report", help="生成每周预测准确率评估报告并留档")
 
+    p = sub.add_parser("param", help="查看参数变更历史或回退最近一次自动应用")
+    p.add_argument(
+        "action",
+        choices=["history", "rollback"],
+        help="history 查看历史 / rollback 回退最近一次",
+    )
+
     return parser
 
 
@@ -494,6 +501,35 @@ def cmd_report(args, service: PredictionService) -> int:
     return 0
 
 
+def cmd_param(args, service: PredictionService) -> int:
+    from . import optimize
+
+    if args.action == "history":
+        items = optimize.history()
+        if not items:
+            print("暂无参数变更历史。")
+            return 0
+        print(f"{'时间':<20} {'coverage 前→后':<18} {'band 前→后':<16} 原因")
+        print("-" * 88)
+        for h in items:
+            print(
+                f"{h['ts']:<20} {h['coverage_before']:.2f}→{h['coverage_after']:.2f}   "
+                f"{h['band_before']:.2f}→{h['band_after']:.2f}   {h['reason']}"
+            )
+        return 0
+    if args.action == "rollback":
+        result = optimize.rollback(service)
+        if result["rolled_back"]:
+            print(
+                f"已回退：coverage {result['from_coverage']} → {result['coverage']}，"
+                f"band_width {result['from_band_width']} → {result['band_width']}"
+            )
+        else:
+            print(result["reason"])
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -509,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
         "web": cmd_web,
         "evaluate": cmd_evaluate,
         "report": cmd_report,
+        "param": cmd_param,
     }
     return handlers[args.command](args, service)
 

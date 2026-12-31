@@ -108,6 +108,8 @@ class PredictionConfig(BaseModel):
     band_width: float = Field(default=0.0, ge=0.0, le=2.0)
     max_position: float = Field(default=0.50, gt=0.0, le=1.0)
     limit_aware: bool = True
+    # 参数搜索建议更优时是否自动写回 settings.yaml（false 则只建议不应用）
+    auto_apply: bool = True
     # 统计基线始终独立于所选模型，换模型不会改变区间算法
     baseline_momentum_window: int = 5
     baseline_vol_window: int = 20
